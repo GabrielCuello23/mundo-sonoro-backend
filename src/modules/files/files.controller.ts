@@ -37,6 +37,11 @@ export class FilesController {
     return this.files.completeUpload(request.user!.id, id);
   }
 
+  @Get(':id')
+  async get(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.files.get(request.user!.id, id);
+  }
+
   @Get()
   async list(@Req() request: AuthenticatedRequest) {
     return this.files.list(request.user!.id);

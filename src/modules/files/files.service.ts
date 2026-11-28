@@ -19,6 +19,7 @@ import { randomUUID } from 'node:crypto';
 import { basename, extname } from 'node:path';
 import { PrismaService } from '../../database/prisma.service';
 import { CreateUploadIntentDto } from './dto/create-upload-intent.dto';
+import { FileScanQueueService } from './file-scan-queue.service';
 
 const AUDIO_FORMATS = {
   mp3: ['audio/mpeg', 'audio/mp3', 'application/octet-stream'],
@@ -44,6 +45,7 @@ const DOWNLOAD_FORMATS = {
 } as const;
 
 const MAX_FILE_SIZE_BYTES = 1_073_741_824;
+const MAX_OWNER_STORAGE_BYTES = 10 * 1_073_741_824;
 
 export interface FileAssetView {
   id: string;
@@ -67,6 +69,7 @@ export class FilesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
+    private readonly scanQueue: FileScanQueueService,
   ) {}
 
   async createUploadIntent(ownerId: string, dto: CreateUploadIntentDto) {
@@ -98,13 +101,21 @@ export class FilesService {
       throw new BadRequestException('El archivo supera el límite de 1 GB.');
     }
 
+    const currentStorage = await this.prisma.fileAsset.aggregate({
+      where: { ownerId, status: { notIn: [FileAssetStatus.FAILED, FileAssetStatus.INFECTED] } },
+      _sum: { sizeBytes: true },
+    });
+    if ((currentStorage._sum.sizeBytes ?? 0) + dto.sizeBytes > MAX_OWNER_STORAGE_BYTES) {
+      throw new BadRequestException('Se alcanzó el límite de almacenamiento de la cuenta.');
+    }
+
     const folder =
       kind === FileAssetKind.IMAGE
         ? 'images'
         : kind === FileAssetKind.AUDIO
           ? 'audio'
           : 'downloads';
-    const objectKey = `${folder}/${ownerId}/${randomUUID()}.${extension}`;
+    const objectKey = `quarantine/${folder}/${ownerId}/${randomUUID()}.${extension}`;
     const asset = await this.prisma.fileAsset.create({
       data: {
         ownerId,
@@ -143,6 +154,12 @@ export class FilesService {
 
   async completeUpload(ownerId: string, id: string): Promise<FileAssetView> {
     const asset = await this.findOwnedAsset(ownerId, id);
+    if (asset.status === FileAssetStatus.READY || asset.status === FileAssetStatus.SCANNING) {
+      return this.withUrl(asset);
+    }
+    if (asset.status === FileAssetStatus.INFECTED) {
+      throw new BadRequestException('El archivo fue rechazado por el análisis de seguridad.');
+    }
     try {
       const object = await this.getClient().send(
         new HeadObjectCommand({ Bucket: this.bucket(), Key: asset.objectKey }),
@@ -151,20 +168,55 @@ export class FilesService {
       if (actualSize !== asset.sizeBytes) {
         throw new BadRequestException('El tamaño del archivo no coincide con el declarado.');
       }
+      const actualContentType = object.ContentType?.toLowerCase();
+      if (actualContentType && !this.acceptedMimeTypes(asset).includes(actualContentType)) {
+        throw new BadRequestException('El tipo de contenido del archivo no es válido.');
+      }
+      const header = await this.readObjectHeader(asset.objectKey);
+      this.assertFileSignature(asset, header);
       const updated = await this.prisma.fileAsset.update({
         where: { id: asset.id },
-        data: { status: FileAssetStatus.READY, etag: object.ETag?.replaceAll('"', '') },
+        data: {
+          status: FileAssetStatus.SCANNING,
+          etag: object.ETag?.replaceAll('"', ''),
+          scanEngine: this.config.get<string>('files.scanEngine') ?? 'clamav',
+          scanResult: null,
+          scanError: null,
+          scannedAt: null,
+        },
       });
+      try {
+        await this.scanQueue.enqueue(asset.id);
+      } catch (queueError) {
+        await this.prisma.fileAsset.update({
+          where: { id: asset.id },
+          data: { status: FileAssetStatus.FAILED, scanError: String(queueError).slice(0, 500) },
+        });
+        throw queueError;
+      }
       return this.withUrl(updated);
     } catch (error) {
-      if (error instanceof BadRequestException) throw error;
+      if (error instanceof BadRequestException) {
+        await this.markFailed(asset.id, error.message);
+        await this.deleteObjectIfPresent(asset.objectKey);
+        throw error;
+      }
       this.logger.error(`No se pudo confirmar el archivo ${asset.id}: ${String(error)}`);
-      await this.prisma.fileAsset.update({
-        where: { id: asset.id },
-        data: { status: FileAssetStatus.FAILED },
-      });
+      await this.markFailed(asset.id, String(error));
+      await this.deleteObjectIfPresent(asset.objectKey);
       throw new ServiceUnavailableException('No se pudo verificar el archivo subido.');
     }
+  }
+
+  async get(ownerId: string, id: string): Promise<FileAssetView> {
+    const asset = await this.findOwnedAsset(ownerId, id);
+    if (asset.status === FileAssetStatus.INFECTED) {
+      throw new BadRequestException('El archivo no superó el análisis de seguridad.');
+    }
+    if (asset.status === FileAssetStatus.FAILED) {
+      throw new ServiceUnavailableException('No se pudo completar el análisis del archivo.');
+    }
+    return this.withUrl(asset);
   }
 
   async list(ownerId: string): Promise<FileAssetView[]> {
@@ -247,5 +299,68 @@ export class FilesService {
 
   private presignTtl(): number {
     return this.config.get<number>('r2.presignTtlSeconds') ?? 900;
+  }
+
+  private async markFailed(id: string, error: string): Promise<void> {
+    await this.prisma.fileAsset.update({
+      where: { id },
+      data: { status: FileAssetStatus.FAILED, scanError: error.slice(0, 500) },
+    });
+  }
+
+  private async deleteObjectIfPresent(objectKey: string): Promise<void> {
+    try {
+      await this.getClient().send(
+        new DeleteObjectCommand({ Bucket: this.bucket(), Key: objectKey }),
+      );
+    } catch (error) {
+      this.logger.warn(`No se pudo eliminar el objeto temporal ${objectKey}: ${String(error)}`);
+    }
+  }
+
+  private acceptedMimeTypes(asset: FileAsset): readonly string[] {
+    if (asset.kind === FileAssetKind.IMAGE) {
+      return IMAGE_FORMATS[asset.extension as keyof typeof IMAGE_FORMATS] ?? [];
+    }
+    if (asset.kind === FileAssetKind.AUDIO) {
+      return AUDIO_FORMATS[asset.extension as keyof typeof AUDIO_FORMATS] ?? [];
+    }
+    return DOWNLOAD_FORMATS[asset.extension as keyof typeof DOWNLOAD_FORMATS] ?? [];
+  }
+
+  private async readObjectHeader(objectKey: string): Promise<Buffer> {
+    const object = await this.getClient().send(
+      new GetObjectCommand({ Bucket: this.bucket(), Key: objectKey, Range: 'bytes=0-31' }),
+    );
+    if (!object.Body) throw new BadRequestException('El archivo subido está vacío.');
+    const chunks: Buffer[] = [];
+    for await (const chunk of object.Body as AsyncIterable<Uint8Array>) {
+      chunks.push(Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks).subarray(0, 32);
+  }
+
+  private assertFileSignature(asset: FileAsset, header: Buffer): void {
+    const ext = asset.extension.toLowerCase();
+    const startsWith = (bytes: number[]) =>
+      header.length >= bytes.length && bytes.every((byte, index) => header[index] === byte);
+    const asciiAt = (value: string, offset = 0) =>
+      header.subarray(offset, offset + value.length).toString('ascii') === value;
+
+    const valid =
+      (['jpg', 'jpeg'].includes(ext) && startsWith([0xff, 0xd8, 0xff])) ||
+      (ext === 'png' && startsWith([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) ||
+      (ext === 'webp' && asciiAt('RIFF') && asciiAt('WEBP', 8)) ||
+      (ext === 'mp3' && (asciiAt('ID3') || startsWith([0xff, 0xfb]) || startsWith([0xff, 0xf3]))) ||
+      (ext === 'wav' && asciiAt('RIFF') && asciiAt('WAVE', 8)) ||
+      (ext === 'flac' && asciiAt('fLaC')) ||
+      (ext === 'm4a' && asciiAt('ftyp', 4)) ||
+      (['zip'].includes(ext) && startsWith([0x50, 0x4b, 0x03, 0x04])) ||
+      (['rar'].includes(ext) && asciiAt('Rar!')) ||
+      (ext === '7z' && startsWith([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c])) ||
+      (['mid', 'midi'].includes(ext) && asciiAt('MThd')) ||
+      (ext === 'pdf' && asciiAt('%PDF'));
+
+    if (!valid) throw new BadRequestException('La firma del archivo no coincide con su extensión.');
   }
 }

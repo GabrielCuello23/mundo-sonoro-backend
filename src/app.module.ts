@@ -24,6 +24,10 @@ import { RankingsModule } from './modules/rankings/rankings.module';
 import { ProductsModule } from './modules/products/products.module';
 import { SessionGuard } from './common/guards/session.guard';
 import { RolesGuard } from './common/guards/roles.guard';
+import { CsrfGuard } from './common/guards/csrf.guard';
+import { RateLimitGuard } from './common/guards/rate-limit.guard';
+import { RedisRateLimitService } from './common/services/redis-rate-limit.service';
+import { RetentionCleanupService } from './common/services/retention-cleanup.service';
 
 @Module({
   imports: [
@@ -54,6 +58,10 @@ import { RolesGuard } from './common/guards/roles.guard';
     ProductsModule,
   ],
   providers: [
+    RedisRateLimitService,
+    RetentionCleanupService,
+    { provide: APP_GUARD, useClass: RateLimitGuard },
+    { provide: APP_GUARD, useClass: CsrfGuard },
     { provide: APP_GUARD, useClass: SessionGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
   ],

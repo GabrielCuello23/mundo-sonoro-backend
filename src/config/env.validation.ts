@@ -1,5 +1,6 @@
 const requiredInProduction = [
   'DATABASE_URL',
+  'REDIS_URL',
   'JWT_SECRET',
   'RESEND_API_KEY',
   'EMAIL_FROM',
@@ -35,9 +36,19 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
       .filter(Boolean);
     if (
       corsOrigins.length === 0 ||
-      corsOrigins.some((origin) => /localhost|127\.0\.0\.1/.test(origin))
+      corsOrigins.some((origin) => {
+        if (/localhost|127\.0\.0\.1/.test(origin)) return true;
+        try {
+          return new URL(origin).protocol !== 'https:';
+        } catch {
+          return true;
+        }
+      })
     ) {
       throw new Error('CORS_ORIGINS debe contener únicamente orígenes públicos en producción');
+    }
+    if (String(config.SESSION_COOKIE_SAMESITE ?? 'lax') === 'none') {
+      throw new Error('SESSION_COOKIE_SAMESITE no puede ser none en producción');
     }
   }
 

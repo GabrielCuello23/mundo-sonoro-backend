@@ -276,6 +276,7 @@ export class ProductsService {
   }
 
   async listPublicDigitalProducts(q?: string, type?: DigitalProductType) {
+    const search = q?.trim().slice(0, 120);
     const products = await this.prisma.digitalProduct.findMany({
       where: {
         status: DigitalProductStatus.PUBLISHED,
@@ -284,15 +285,15 @@ export class ProductsService {
         ...(type ? { type } : {}),
         AND: [
           { OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }] },
-          ...(q?.trim()
+          ...(search
             ? [
                 {
                   OR: [
-                    { title: { contains: q.trim(), mode: 'insensitive' as const } },
-                    { description: { contains: q.trim(), mode: 'insensitive' as const } },
-                    { genre: { contains: q.trim(), mode: 'insensitive' as const } },
+                    { title: { contains: search, mode: 'insensitive' as const } },
+                    { description: { contains: search, mode: 'insensitive' as const } },
+                    { genre: { contains: search, mode: 'insensitive' as const } },
                     {
-                      owner: { displayName: { contains: q.trim(), mode: 'insensitive' as const } },
+                      owner: { displayName: { contains: search, mode: 'insensitive' as const } },
                     },
                   ],
                 },
@@ -398,15 +399,16 @@ export class ProductsService {
   }
 
   async listPublicServices(q?: string) {
+    const search = q?.trim().slice(0, 120);
     const offerings = await this.prisma.serviceOffering.findMany({
       where: {
         status: ServiceOfferingStatus.PUBLISHED,
         owner: { isActive: true, role: 'PRODUCER' },
-        ...(q?.trim()
+        ...(search
           ? {
               OR: [
-                { title: { contains: q.trim(), mode: 'insensitive' } },
-                { description: { contains: q.trim(), mode: 'insensitive' } },
+                { title: { contains: search, mode: 'insensitive' } },
+                { description: { contains: search, mode: 'insensitive' } },
               ],
             }
           : {}),

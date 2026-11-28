@@ -35,9 +35,8 @@ export class PurchasesController {
     @Req() request: AuthenticatedRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Headers('x-purchase-access-token') headerToken?: string,
-    @Query('accessToken') queryToken?: string,
   ) {
-    return this.purchases.getPurchase(id, request.user?.id, headerToken ?? queryToken);
+    return this.purchases.getPurchase(id, request.user?.id, headerToken);
   }
 
   @Get(':id/downloads')
@@ -46,9 +45,8 @@ export class PurchasesController {
     @Req() request: AuthenticatedRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Headers('x-purchase-access-token') headerToken?: string,
-    @Query('accessToken') queryToken?: string,
   ) {
-    return this.purchases.listDownloads(id, request.user?.id, headerToken ?? queryToken);
+    return this.purchases.listDownloads(id, request.user?.id, headerToken);
   }
 
   @Get(':id/contracts')
@@ -57,9 +55,8 @@ export class PurchasesController {
     @Req() request: AuthenticatedRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Headers('x-purchase-access-token') headerToken?: string,
-    @Query('accessToken') queryToken?: string,
   ) {
-    return this.purchases.listContracts(id, request.user?.id, headerToken ?? queryToken);
+    return this.purchases.listContracts(id, request.user?.id, headerToken);
   }
 
   @Get(':id/contracts.pdf')
@@ -68,14 +65,9 @@ export class PurchasesController {
     @Req() request: AuthenticatedRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Headers('x-purchase-access-token') headerToken: string | undefined,
-    @Query('accessToken') queryToken: string | undefined,
     @Res() response: Response,
   ) {
-    const pdf = await this.purchases.getContractsPdf(
-      id,
-      request.user?.id,
-      headerToken ?? queryToken,
-    );
+    const pdf = await this.purchases.getContractsPdf(id, request.user?.id, headerToken);
     response.setHeader('Content-Type', 'application/pdf');
     response.setHeader(
       'Content-Disposition',
@@ -91,14 +83,8 @@ export class PurchasesController {
     @Param('id', new ParseUUIDPipe()) id: string,
     @Param('contractId', new ParseUUIDPipe()) contractId: string,
     @Headers('x-purchase-access-token') headerToken?: string,
-    @Query('accessToken') queryToken?: string,
   ) {
-    return this.purchases.acceptContract(
-      id,
-      contractId,
-      request.user?.id,
-      headerToken ?? queryToken,
-    );
+    return this.purchases.acceptContract(id, contractId, request.user?.id, headerToken);
   }
 
   @Get('producer/orders/:id/contracts')

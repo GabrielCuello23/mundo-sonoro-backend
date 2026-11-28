@@ -2,6 +2,7 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: mundo-sonoro-postgres
+    restart: unless-stopped
     environment:
       POSTGRES_DB: mundo_sonoro
       POSTGRES_USER: mundo_sonoro
@@ -17,6 +18,7 @@ services:
   redis:
     image: redis:7-alpine
     container_name: mundo-sonoro-redis
+    restart: unless-stopped
     volumes:
       - mundo_sonoro_redis_data:/data
     healthcheck:
@@ -24,6 +26,27 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  clamav:
+    image: clamav/clamav:1.4.7@sha256:ae2405b10591b9a707ff4ae84da4e40c774ee0eecfe61a24316708ce6def79f2
+    platform: linux/amd64
+    container_name: mundo-sonoro-clamav
+    restart: unless-stopped
+    environment:
+      CLAMD_CONF_TCPSocket: '3310'
+      CLAMD_CONF_TCPAddr: '0.0.0.0'
+      CLAMD_CONF_StreamMaxLength: 2G
+      CLAMD_CONF_MaxFileSize: 2G
+      CLAMD_CONF_MaxScanSize: 2G
+      CLAMD_CONF_MaxScanTime: '180000'
+    volumes:
+      - mundo_sonoro_clamav_data:/var/lib/clamav
+    healthcheck:
+      test: ['CMD-SHELL', 'clamdscan --ping 3:1 >/dev/null 2>&1']
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 5m
 
   migrate:
     build:
@@ -43,6 +66,7 @@ services:
     build:
       context: .
       target: production
+    restart: unless-stopped
     environment:
       NODE_ENV: production
       PORT: 3001
@@ -64,10 +88,43 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      clamav:
+        condition: service_healthy
       migrate:
         condition: service_completed_successfully
     command: ["sh", "-c", "npm run db:deploy && node dist/main.js"]
 
+  file-scan-worker:
+    env_file:
+      - .env.deploy
+    build:
+      context: .
+      target: production
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://mundo_sonoro:${POSTGRES_PASSWORD}@postgres:5432/mundo_sonoro?schema=public
+      REDIS_URL: redis://redis:6379
+      R2_ENDPOINT: ${R2_ENDPOINT}
+      R2_BUCKET: ${R2_BUCKET}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY}
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: 3310
+      CLAMAV_SCAN_TIMEOUT_MS: ${CLAMAV_SCAN_TIMEOUT_MS:-180000}
+      CLAMAV_CONCURRENCY: ${CLAMAV_CONCURRENCY:-2}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      clamav:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    command: ["node", "dist/modules/files/file-scan.worker.js"]
+
 volumes:
   mundo_sonoro_postgres_data:
   mundo_sonoro_redis_data:
+  mundo_sonoro_clamav_data:

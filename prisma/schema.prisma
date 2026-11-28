@@ -35,7 +35,9 @@ enum AuthProvider {
 
 enum FileAssetStatus {
   PENDING
+  SCANNING
   READY
+  INFECTED
   FAILED
 }
 
@@ -327,6 +329,18 @@ model AuthRateLimit {
   @@map("auth_rate_limits")
 }
 
+model GoogleOAuthState {
+  id           String    @id @default(uuid()) @db.Uuid
+  state        String    @unique @db.VarChar(128)
+  codeVerifier String    @db.VarChar(128)
+  expiresAt    DateTime
+  consumedAt   DateTime?
+  createdAt    DateTime  @default(now())
+
+  @@index([expiresAt])
+  @@map("google_oauth_states")
+}
+
 model AuthIdempotency {
   id           String   @id @default(uuid()) @db.Uuid
   key          String   @unique @db.VarChar(128)
@@ -411,6 +425,10 @@ model FileAsset {
   mimeType                   String                  @db.VarChar(120)
   sizeBytes                  Int
   etag                       String?                 @db.VarChar(255)
+  scanEngine                 String?                 @db.VarChar(80)
+  scanResult                 String?                 @db.VarChar(255)
+  scanError                  String?                 @db.VarChar(500)
+  scannedAt                  DateTime?
   createdAt                  DateTime                @default(now())
   updatedAt                  DateTime                @updatedAt
   owner                      User                    @relation(fields: [ownerId], references: [id], onDelete: Cascade)

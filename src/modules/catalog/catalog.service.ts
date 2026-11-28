@@ -223,7 +223,7 @@ export class CatalogService {
     const now = new Date();
     const page = Math.max(1, query.page ?? 1);
     const pageSize = Math.min(100, Math.max(1, query.pageSize ?? 30));
-    const search = query.q?.trim();
+    const search = query.q?.trim().slice(0, 120);
     const conditions: Prisma.BeatWhereInput[] = [
       { status: BeatStatus.PUBLISHED },
       { OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }] },
@@ -316,7 +316,7 @@ export class CatalogService {
   async getPublicProducer(handle: string): Promise<{
     producer: {
       id: string;
-      email: string;
+      email: string | null;
       username: string;
       displayName: string;
       storeName: string | null;
@@ -352,7 +352,6 @@ export class CatalogService {
       where: { isActive: true, role: 'PRODUCER', username: normalizedHandle },
       select: {
         id: true,
-        email: true,
         username: true,
         displayName: true,
         storeName: true,
@@ -392,7 +391,6 @@ export class CatalogService {
         where: { isActive: true, role: 'PRODUCER' },
         select: {
           id: true,
-          email: true,
           username: true,
           displayName: true,
           storeName: true,
@@ -471,7 +469,7 @@ export class CatalogService {
     return {
       producer: {
         id: producer.id,
-        email: producer.publicContactEmail ?? producer.email,
+        email: producer.publicContactEmail,
         username: producer.username ?? normalizedHandle,
         displayName: producer.displayName,
         storeName: producer.storeName,
@@ -597,13 +595,22 @@ export class CatalogService {
     });
     if (!beat) throw new NotFoundException('Beat no encontrado.');
 
+    let metadata: Prisma.InputJsonValue | undefined;
+    if (dto.metadata) {
+      const serialized = JSON.stringify(dto.metadata);
+      if (serialized.length > 4096) {
+        throw new BadRequestException('Los metadatos del evento son demasiado grandes.');
+      }
+      metadata = dto.metadata as Prisma.InputJsonValue;
+    }
+
     await this.prisma.beatEvent.create({
       data: {
         beatId,
         type: dto.type,
         visitorId: dto.visitorId,
         sessionId: dto.sessionId,
-        ...(dto.metadata ? { metadata: dto.metadata as Prisma.InputJsonValue } : {}),
+        ...(metadata ? { metadata } : {}),
       },
     });
 

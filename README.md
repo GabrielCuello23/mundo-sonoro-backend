@@ -67,7 +67,7 @@ Las compras se pueden asociar a una cuenta o permanecer anónimas. El checkout p
 | `GET` | `/api/v1/purchases/:id` | Sesión propietaria o token | Consulta el detalle de una compra |
 | `POST` | `/api/v1/purchases/:id/claim` | Comprador autenticado | Asocia una compra anónima usando `{ "accessToken": "..." }` |
 
-Para consultar una compra anónima, enviar el token en el header `x-purchase-access-token` (preferido) o como `?accessToken=...`. También se mantiene `/api/v1/payments/orders/:id` para consultar el estado, con la misma validación de propiedad o token.
+Para consultar una compra anónima, enviar el token únicamente en el header `x-purchase-access-token`; nunca se acepta en la URL para evitar filtraciones en historiales, proxies y logs. También se mantiene `/api/v1/payments/orders/:id` para consultar el estado, con la misma validación de propiedad o token.
 
 Para enviar a usuarios reales hay que configurar `RESEND_API_KEY` y usar en `EMAIL_FROM` una dirección de un dominio verificado dentro de Resend. El remitente de prueba `onboarding@resend.dev` está limitado por Resend y no sirve para un envío general a cuentas como Yopmail.
 

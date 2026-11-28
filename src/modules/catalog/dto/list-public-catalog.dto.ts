@@ -1,21 +1,25 @@
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 
 export class ListPublicCatalogDto {
   @IsOptional()
   @IsString()
+  @MaxLength(120)
   q?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(80)
   genre?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(80)
   mood?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(40)
   musicalKey?: string;
 
   @IsOptional()
@@ -44,6 +48,7 @@ export class ListPublicCatalogDto {
   @Type(() => Number)
   @IsInt()
   @Min(1)
+  @Max(1000)
   page?: number;
 
   @IsOptional()

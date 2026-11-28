@@ -17,6 +17,13 @@ export default () => ({
   redis: {
     url: process.env.REDIS_URL,
   },
+  files: {
+    scanEngine: process.env.FILE_SCAN_ENGINE ?? 'clamav',
+    clamavHost: process.env.CLAMAV_HOST ?? 'clamav',
+    clamavPort: Number(process.env.CLAMAV_PORT ?? 3310),
+    clamavTimeoutMs: Number(process.env.CLAMAV_SCAN_TIMEOUT_MS ?? 180_000),
+    scanConcurrency: Number(process.env.CLAMAV_CONCURRENCY ?? 2),
+  },
   auth: {
     jwtSecret: process.env.JWT_SECRET ?? 'local-development-secret-change-me',
     sessionCookieName: process.env.SESSION_COOKIE_NAME ?? 'mundo_sonoro_session',

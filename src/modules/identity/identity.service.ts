@@ -11,7 +11,7 @@ import { ConfigService } from '@nestjs/config';
 import { AuthProvider, ProducerSubscriptionStatus, User, UserRole } from '@prisma/client';
 import { OAuth2Client } from 'google-auth-library';
 import jwt from 'jsonwebtoken';
-import { createHash, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { hash, compare } from 'bcryptjs';
 import { PrismaService } from '../../database/prisma.service';
 import { EmailCodeRequestDto, EmailCodeVerifyDto } from './dto/email-code.dto';
@@ -65,61 +65,35 @@ export class IdentityService {
       include: { identities: true },
     });
 
-    if (existing?.identities.some((identity) => identity.provider === AuthProvider.PASSWORD)) {
+    if (existing) {
+      // Never attach a new credential to an existing account from a public
+      // registration request. Account linking must happen from an authenticated
+      // flow or after proving control of the email address.
       throw new BadRequestException('Ya existe una cuenta con ese email');
     }
 
     const passwordHash = await hash(dto.password, 12);
-    const nextRole = existing
-      ? existing.role === UserRole.BUYER && requestedRole === UserRole.PRODUCER
-        ? UserRole.PRODUCER
-        : existing.role
-      : requestedRole;
-    const user = existing
-      ? await this.prisma.user.update({
-          where: { id: existing.id },
-          data: {
-            username:
-              existing.username ?? (await this.uniqueUsername(dto.displayName, email, existing.id)),
-            displayName: dto.displayName.trim(),
-            role: nextRole,
-            ...(nextRole === UserRole.PRODUCER && !existing.referralCode
-              ? { referralCode: createReferralCode() }
-              : {}),
-            ...(dto.musicPreferences !== undefined
-              ? { musicPreferences: this.normalizeMusicPreferences(dto.musicPreferences) }
-              : {}),
-            ...(dto.surpriseMe !== undefined ? { surpriseMe: dto.surpriseMe } : {}),
-            identities: {
-              create: {
-                provider: AuthProvider.PASSWORD,
-                providerAccountId: email,
-                providerEmail: email,
-                passwordHash,
-              },
-            },
+    const nextRole = requestedRole;
+    const user = await this.prisma.user.create({
+      data: {
+        email,
+        username: await this.uniqueUsername(dto.displayName, email),
+        displayName: dto.displayName.trim(),
+        role: nextRole,
+        referralCode: nextRole === UserRole.PRODUCER ? createReferralCode() : undefined,
+        musicPreferences: this.normalizeMusicPreferences(dto.musicPreferences ?? []),
+        surpriseMe: dto.surpriseMe ?? false,
+        emailVerifiedAt: null,
+        identities: {
+          create: {
+            provider: AuthProvider.PASSWORD,
+            providerAccountId: email,
+            providerEmail: email,
+            passwordHash,
           },
-        })
-      : await this.prisma.user.create({
-          data: {
-            email,
-            username: await this.uniqueUsername(dto.displayName, email),
-            displayName: dto.displayName.trim(),
-            role: nextRole,
-            referralCode: nextRole === UserRole.PRODUCER ? createReferralCode() : undefined,
-            musicPreferences: this.normalizeMusicPreferences(dto.musicPreferences ?? []),
-            surpriseMe: dto.surpriseMe ?? false,
-            emailVerifiedAt: null,
-            identities: {
-              create: {
-                provider: AuthProvider.PASSWORD,
-                providerAccountId: email,
-                providerEmail: email,
-                passwordHash,
-              },
-            },
-          },
-        });
+        },
+      },
+    });
 
     if (user.role === UserRole.PRODUCER) {
       const trialStartedAt = new Date();
@@ -340,10 +314,23 @@ export class IdentityService {
     return this.withSession(user, 'email-verification', context);
   }
 
-  getGoogleAuthorizationUrl(): string {
+  async createGoogleAuthorization(): Promise<{ url: string; state: string }> {
     const clientId = this.config.get<string>('google.clientId');
     const redirectUri = this.config.getOrThrow<string>('google.redirectUri');
     if (!clientId) throw new BadRequestException('Google OAuth todavía no está configurado');
+    await this.prisma.googleOAuthState.deleteMany({
+      where: { expiresAt: { lt: new Date() } },
+    });
+    const state = randomBytes(32).toString('base64url');
+    const codeVerifier = randomBytes(32).toString('base64url');
+    const codeChallenge = createHash('sha256').update(codeVerifier).digest('base64url');
+    await this.prisma.googleOAuthState.create({
+      data: {
+        state,
+        codeVerifier,
+        expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+      },
+    });
     const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
     url.search = new URLSearchParams({
       client_id: clientId,
@@ -351,11 +338,36 @@ export class IdentityService {
       response_type: 'code',
       scope: 'openid email profile',
       prompt: 'select_account',
+      state,
+      code_challenge: codeChallenge,
+      code_challenge_method: 'S256',
     }).toString();
-    return url.toString();
+    return { url: url.toString(), state };
   }
 
-  async loginWithGoogle(code: string, context?: SessionContext): Promise<AuthResult> {
+  async consumeGoogleAuthorizationState(
+    state: string,
+    cookieState: string | undefined,
+  ): Promise<string> {
+    if (!cookieState || !this.constantTimeEquals(state, cookieState))
+      throw new UnauthorizedException('La autorización de Google no es válida.');
+    const oauthState = await this.prisma.googleOAuthState.findUnique({ where: { state } });
+    if (!oauthState || oauthState.consumedAt || oauthState.expiresAt <= new Date())
+      throw new UnauthorizedException('La autorización de Google expiró o no es válida.');
+    const consumed = await this.prisma.googleOAuthState.updateMany({
+      where: { id: oauthState.id, consumedAt: null, expiresAt: { gt: new Date() } },
+      data: { consumedAt: new Date() },
+    });
+    if (consumed.count !== 1)
+      throw new UnauthorizedException('La autorización de Google ya fue utilizada.');
+    return oauthState.codeVerifier;
+  }
+
+  async loginWithGoogle(
+    code: string,
+    codeVerifier: string,
+    context?: SessionContext,
+  ): Promise<AuthResult> {
     const clientId = this.config.get<string>('google.clientId');
     const clientSecret = this.config.get<string>('google.clientSecret');
     const redirectUri = this.config.getOrThrow<string>('google.redirectUri');
@@ -363,7 +375,7 @@ export class IdentityService {
       throw new BadRequestException('Google OAuth todavía no está configurado');
 
     const client = new OAuth2Client(clientId, clientSecret, redirectUri);
-    const { tokens } = await client.getToken(code);
+    const { tokens } = await client.getToken({ code, codeVerifier });
     if (!tokens.id_token) throw new UnauthorizedException('Google no devolvió un id_token');
     const ticket = await client.verifyIdToken({ idToken: tokens.id_token, audience: clientId });
     const payload = ticket.getPayload();

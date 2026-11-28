@@ -132,8 +132,7 @@ export class PaymentsController {
     @Req() request: AuthenticatedRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Headers('x-purchase-access-token') headerToken?: string,
-    @Query('accessToken') queryToken?: string,
   ) {
-    return this.payments.getOrderStatus(id, request.user?.id, headerToken ?? queryToken);
+    return this.payments.getOrderStatus(id, request.user?.id, headerToken);
   }
 }

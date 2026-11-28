@@ -87,26 +87,45 @@ export class IdentityController {
 
   @Public()
   @Get('google')
-  loginWithGoogle(@Res() response: Response) {
-    response.redirect(this.identity.getGoogleAuthorizationUrl());
+  async loginWithGoogle(@Res() response: Response) {
+    const authorization = await this.identity.createGoogleAuthorization();
+    response.cookie(this.googleStateCookieName(), authorization.state, {
+      httpOnly: true,
+      secure: this.isProduction(),
+      sameSite: this.cookieSameSite(),
+      maxAge: 10 * 60 * 1000,
+      path: '/',
+    });
+    response.redirect(authorization.url);
   }
 
   @Public()
   @Get('google/callback')
   async googleCallback(
     @Query('code') code: string | undefined,
+    @Query('state') state: string | undefined,
     @Req() request: Request,
     @Res() response: Response,
   ) {
-    if (!code)
+    if (!code || !state)
       return response.redirect(
         `${this.config.getOrThrow<string>('auth.successRedirect')}?auth_error=google_code_missing`,
       );
     try {
-      const result = await this.identity.loginWithGoogle(code, this.sessionContext(request));
+      const codeVerifier = await this.identity.consumeGoogleAuthorizationState(
+        state,
+        request.cookies?.[this.googleStateCookieName()],
+      );
+      const result = await this.identity.loginWithGoogle(
+        code,
+        codeVerifier,
+        this.sessionContext(request),
+      );
       this.setSessionCookie(response, result.token);
+      this.clearGoogleStateCookie(response);
       return response.redirect(this.config.getOrThrow<string>('auth.successRedirect'));
     } catch {
+      this.clearGoogleStateCookie(response);
       return response.redirect(
         `${this.config.getOrThrow<string>('auth.successRedirect')}?auth_error=google_login_failed`,
       );
@@ -158,6 +177,19 @@ export class IdentityController {
 
   private cookieName(): string {
     return this.config.getOrThrow<string>('auth.sessionCookieName');
+  }
+
+  private googleStateCookieName(): string {
+    return `${this.cookieName()}_google_state`;
+  }
+
+  private clearGoogleStateCookie(response: Response): void {
+    response.clearCookie(this.googleStateCookieName(), {
+      httpOnly: true,
+      sameSite: this.cookieSameSite(),
+      secure: this.isProduction(),
+      path: '/',
+    });
   }
 
   private isProduction(): boolean {

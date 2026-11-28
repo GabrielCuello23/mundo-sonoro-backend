@@ -1,0 +1,8 @@
+ALTER TYPE "FileAssetStatus" ADD VALUE 'SCANNING';
+ALTER TYPE "FileAssetStatus" ADD VALUE 'INFECTED';
+
+ALTER TABLE "file_assets"
+  ADD COLUMN "scanEngine" VARCHAR(80),
+  ADD COLUMN "scanResult" VARCHAR(255),
+  ADD COLUMN "scanError" VARCHAR(500),
+  ADD COLUMN "scannedAt" TIMESTAMP(3);

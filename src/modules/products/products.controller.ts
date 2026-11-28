@@ -194,13 +194,8 @@ export class DigitalPurchasesController {
     @Req() request: AuthenticatedRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Headers('x-purchase-access-token') accessToken?: string,
-    @Query('accessToken') queryToken?: string,
   ) {
-    return this.products.getDigitalPurchaseDownloads(
-      id,
-      request.user?.id,
-      accessToken ?? queryToken,
-    );
+    return this.products.getDigitalPurchaseDownloads(id, request.user?.id, accessToken);
   }
 
   @Public()
@@ -209,12 +204,7 @@ export class DigitalPurchasesController {
     @Req() request: AuthenticatedRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Headers('x-purchase-access-token') accessToken?: string,
-    @Query('accessToken') queryToken?: string,
   ) {
-    return this.products.getDigitalPurchaseContract(
-      id,
-      request.user?.id,
-      accessToken ?? queryToken,
-    );
+    return this.products.getDigitalPurchaseContract(id, request.user?.id, accessToken);
   }
 }

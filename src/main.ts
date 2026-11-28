@@ -5,13 +5,15 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import compression from 'compression';
 import cookieParser from 'cookie-parser';
+import { json, urlencoded } from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { RequestIdInterceptor } from './common/interceptors/request-id.interceptor';
+import { isAllowedOrigin } from './common/security/origin.util';
 
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bodyParser: false });
   const configService = app.get(ConfigService);
   const port = configService.getOrThrow<number>('app.port');
   const apiPrefix = configService.getOrThrow<string>('app.apiPrefix');
@@ -24,22 +26,15 @@ async function bootstrap(): Promise<void> {
     .replace(/\/$/, '');
   app.set('trust proxy', configService.get<boolean>('app.trustProxy') === true);
 
-  app.use(helmet());
+  app.use(helmet({ referrerPolicy: { policy: 'no-referrer' } }));
   app.use(compression());
   app.use(cookieParser());
+  app.use(json({ limit: '128kb' }));
+  app.use(urlencoded({ extended: false, limit: '32kb' }));
   app.enableCors({
     origin: (origin, callback) => {
-      if (!origin || corsOrigins.includes(origin)) return callback(null, true);
-      if (!corsStoreDomain) return callback(null, false);
-      try {
-        const hostname = new URL(origin).hostname.toLowerCase();
-        const suffix = `.${corsStoreDomain}`;
-        const label = hostname.endsWith(suffix) ? hostname.slice(0, -suffix.length) : '';
-        const reserved = new Set(['www', 'app', 'api', 'admin', 'mail', 'assets']);
-        return callback(null, Boolean(label) && !label.includes('.') && !reserved.has(label));
-      } catch {
-        return callback(null, false);
-      }
+      if (!origin) return callback(null, true);
+      return callback(null, isAllowedOrigin(origin, corsOrigins, corsStoreDomain));
     },
     credentials: true,
   });
@@ -55,14 +50,16 @@ async function bootstrap(): Promise<void> {
   app.useGlobalFilters(new HttpExceptionFilter());
   app.useGlobalInterceptors(new RequestIdInterceptor());
 
-  const swaggerConfig = new DocumentBuilder()
-    .setTitle('Mundo Sonoro API')
-    .setDescription('API REST del marketplace musical multi-tenant')
-    .setVersion('1.0')
-    .addBearerAuth()
-    .build();
-  const document = SwaggerModule.createDocument(app, swaggerConfig);
-  SwaggerModule.setup(docsPath, app, document);
+  if (configService.get<string>('app.nodeEnv') !== 'production') {
+    const swaggerConfig = new DocumentBuilder()
+      .setTitle('Mundo Sonoro API')
+      .setDescription('API REST del marketplace musical multi-tenant')
+      .setVersion('1.0')
+      .addBearerAuth()
+      .build();
+    const document = SwaggerModule.createDocument(app, swaggerConfig);
+    SwaggerModule.setup(docsPath, app, document);
+  }
 
   await app.listen(port);
 }

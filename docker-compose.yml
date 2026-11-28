@@ -31,6 +31,28 @@ services:
       timeout: 5s
       retries: 10
 
+  clamav:
+    image: clamav/clamav:1.4.7@sha256:ae2405b10591b9a707ff4ae84da4e40c774ee0eecfe61a24316708ce6def79f2
+    platform: linux/amd64
+    container_name: mundo-sonoro-clamav
+    restart: unless-stopped
+    environment:
+      CLAMD_CONF_TCPSocket: '3310'
+      CLAMD_CONF_TCPAddr: '0.0.0.0'
+      CLAMD_CONF_StreamMaxLength: 2G
+      CLAMD_CONF_MaxFileSize: 2G
+      CLAMD_CONF_MaxScanSize: 2G
+      CLAMD_CONF_MaxScanTime: '180000'
+    volumes:
+      - clamav_data:/var/lib/clamav
+    healthcheck:
+      test: ['CMD-SHELL', 'clamdscan --ping 3:1 >/dev/null 2>&1']
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 5m
+
 volumes:
   postgres_data:
   redis_data:
+  clamav_data:
