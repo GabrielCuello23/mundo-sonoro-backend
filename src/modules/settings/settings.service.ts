@@ -125,17 +125,15 @@ export class SettingsService {
   private landingData(dto: UpdateProducerLandingDto) {
     return {
       ...(dto.enabled !== undefined ? { enabled: dto.enabled } : {}),
-      ...(dto.heroTitle !== undefined ? { heroTitle: dto.heroTitle.trim() || null } : {}),
-      ...(dto.heroSubtitle !== undefined ? { heroSubtitle: dto.heroSubtitle.trim() || null } : {}),
-      ...(dto.logoUrl !== undefined ? { logoUrl: dto.logoUrl.trim() || null } : {}),
-      ...(dto.coverUrl !== undefined ? { coverUrl: dto.coverUrl.trim() || null } : {}),
-      ...(dto.primaryColor !== undefined ? { primaryColor: dto.primaryColor.toLowerCase() } : {}),
-      ...(dto.secondaryColor !== undefined
-        ? { secondaryColor: dto.secondaryColor.toLowerCase() }
-        : {}),
-      ...(dto.seoTitle !== undefined ? { seoTitle: dto.seoTitle.trim() || null } : {}),
+      ...(dto.heroTitle !== undefined ? { heroTitle: dto.heroTitle?.trim() || null } : {}),
+      ...(dto.heroSubtitle !== undefined ? { heroSubtitle: dto.heroSubtitle?.trim() || null } : {}),
+      ...(dto.logoUrl !== undefined ? { logoUrl: dto.logoUrl?.trim() || null } : {}),
+      ...(dto.coverUrl !== undefined ? { coverUrl: dto.coverUrl?.trim() || null } : {}),
+      ...(dto.primaryColor ? { primaryColor: dto.primaryColor.toLowerCase() } : {}),
+      ...(dto.secondaryColor ? { secondaryColor: dto.secondaryColor.toLowerCase() } : {}),
+      ...(dto.seoTitle !== undefined ? { seoTitle: dto.seoTitle?.trim() || null } : {}),
       ...(dto.seoDescription !== undefined
-        ? { seoDescription: dto.seoDescription.trim() || null }
+        ? { seoDescription: dto.seoDescription?.trim() || null }
         : {}),
     };
   }
