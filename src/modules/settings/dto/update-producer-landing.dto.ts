@@ -1,5 +1,13 @@
 import { Type } from 'class-transformer';
-import { IsBoolean, IsHexColor, IsOptional, IsString, IsUrl, MaxLength } from 'class-validator';
+import {
+  IsBoolean,
+  IsHexColor,
+  IsOptional,
+  IsString,
+  IsUrl,
+  MaxLength,
+  ValidateIf,
+} from 'class-validator';
 
 export class UpdateProducerLandingDto {
   @IsOptional()
@@ -18,11 +26,13 @@ export class UpdateProducerLandingDto {
   heroSubtitle?: string;
 
   @IsOptional()
+  @ValidateIf((_object, value) => value !== '')
   @IsUrl({ protocols: ['https'], require_protocol: true })
   @MaxLength(1024)
   logoUrl?: string;
 
   @IsOptional()
+  @ValidateIf((_object, value) => value !== '')
   @IsUrl({ protocols: ['https'], require_protocol: true })
   @MaxLength(1024)
   coverUrl?: string;
