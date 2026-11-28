@@ -46,11 +46,14 @@ export class ProductsService {
   ) {}
 
   async createDigitalProduct(ownerId: string, dto: CreateDigitalProductDto) {
+    const status = dto.status ?? DigitalProductStatus.DRAFT;
+    if (status === DigitalProductStatus.PUBLISHED) {
+      throw new BadRequestException('Primero creá el kit como borrador, agregá un archivo descargable y después publicalo.');
+    }
     const previewAssetIds = [...new Set([dto.previewAudioAssetId, ...(dto.previewAudioAssetIds ?? [])])];
     for (const assetId of previewAssetIds) await this.assertAsset(ownerId, assetId, FileAssetKind.AUDIO);
     if (dto.coverAssetId) await this.assertAsset(ownerId, dto.coverAssetId, FileAssetKind.IMAGE);
-    const status = dto.status ?? DigitalProductStatus.DRAFT;
-    const visibility = dto.visibility ?? (status === DigitalProductStatus.PUBLISHED ? DigitalProductVisibility.PUBLIC : DigitalProductVisibility.PRIVATE);
+    const visibility = dto.visibility ?? DigitalProductVisibility.PRIVATE;
     this.validateCollaborators(dto.collaborators ?? []);
     const product = await this.prisma.digitalProduct.create({
       data: {
@@ -78,7 +81,6 @@ export class ProductsService {
       },
       include: this.productInclude(),
     });
-    if (status === DigitalProductStatus.PUBLISHED) await this.assertPublishableProduct(product.id, ownerId);
     return this.productView(product, true);
   }
 
@@ -91,6 +93,8 @@ export class ProductsService {
 
   async updateDigitalProduct(ownerId: string, id: string, dto: UpdateDigitalProductDto) {
     const current = await this.findOwnedProduct(ownerId, id);
+    const resultingStatus = dto.status ?? current.status;
+    if (resultingStatus === DigitalProductStatus.PUBLISHED) await this.assertPublishableProduct(current.id, ownerId);
     if (dto.previewAudioAssetId) await this.assertAsset(ownerId, dto.previewAudioAssetId, FileAssetKind.AUDIO);
     if (dto.coverAssetId) await this.assertAsset(ownerId, dto.coverAssetId, FileAssetKind.IMAGE);
     const product = await this.prisma.digitalProduct.update({
@@ -115,7 +119,6 @@ export class ProductsService {
       },
       include: this.productInclude(),
     });
-    if (product.status === DigitalProductStatus.PUBLISHED) await this.assertPublishableProduct(product.id, ownerId);
     return this.productView(product, true);
   }
 
