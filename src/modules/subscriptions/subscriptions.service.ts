@@ -176,7 +176,12 @@ export class SubscriptionsService {
 
     const subscription = await this.ensureForProducer(userId);
     const status = await this.getStatus(userId);
-    if (status.isActive)
+    const isFreePlanUpgrade =
+      status.isActive &&
+      status.isFree &&
+      subscription.plan === ProducerPlan.MONTHLY &&
+      dto.plan === ProducerPlan.PRO;
+    if (status.isActive && !isFreePlanUpgrade)
       throw new BadRequestException(
         'Tu plan ya está activo. Podrás usar otro ticket cuando termine.',
       );
