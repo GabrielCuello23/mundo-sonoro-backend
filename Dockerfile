@@ -19,4 +19,4 @@ COPY --from=build /app/prisma ./prisma
 COPY --from=build /app/node_modules/.prisma ./node_modules/.prisma
 COPY --from=build /app/node_modules/@prisma/client ./node_modules/@prisma/client
 EXPOSE 3000
-CMD ["sh", "-c", "npm run db:deploy && node dist/src/main.js"]
+CMD ["sh", "-c", "npm run db:deploy && node dist/main.js"]
