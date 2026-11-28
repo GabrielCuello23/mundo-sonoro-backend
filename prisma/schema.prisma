@@ -170,6 +170,17 @@ enum DigitalProductStatus {
   ARCHIVED
 }
 
+enum DigitalProductVisibility {
+  PUBLIC
+  PRIVATE
+  UNLISTED
+}
+
+enum SoundKitLicenseKind {
+  ROYALTY_FREE
+  FUTURE_PARTICIPATION
+}
+
 enum DigitalProductFileRole {
   DOWNLOAD
   BONUS
@@ -210,54 +221,55 @@ enum ServiceOrderStatus {
 }
 
 model User {
-  id                     String                   @id @default(uuid()) @db.Uuid
-  email                  String                   @unique @db.VarChar(320)
-  username               String?                  @unique @db.VarChar(80)
-  referralCode           String?                  @unique @db.VarChar(32)
-  displayName            String                   @db.VarChar(120)
-  storeName              String?                  @db.VarChar(120)
-  bio                    String?                  @db.VarChar(500)
-  socialLinks            Json?
-  publicContactEmail     String?                  @db.VarChar(320)
-  paypalEmail            String?                  @db.VarChar(320)
-  avatarAssetId          String?                  @unique @db.Uuid
-  role                   UserRole                 @default(BUYER)
-  musicPreferences       String[]                 @default([])
-  surpriseMe             Boolean                  @default(false)
-  isActive               Boolean                  @default(true)
-  emailVerifiedAt        DateTime?
-  createdAt              DateTime                 @default(now())
-  updatedAt              DateTime                 @updatedAt
-  memberships            Membership[]
-  digitalProducts        DigitalProduct[]
-  serviceOfferings       ServiceOffering[]
-  digitalPurchases       DigitalProductPurchase[] @relation("BuyerDigitalPurchases")
-  buyerServiceOrders     ServiceOrder[]           @relation("BuyerServiceOrders")
-  producerServiceOrders  ServiceOrder[]           @relation("ProducerServiceOrders")
-  auditLogs              AuditLog[]
-  identities             AuthIdentity[]
-  fileAssets             FileAsset[]
-  avatarAsset            FileAsset?               @relation("UserAvatar", fields: [avatarAssetId], references: [id], onDelete: SetNull)
-  emailVerificationCodes EmailVerificationCode[]
-  beats                  Beat[]
-  licensePresets         LicensePreset[]
-  producerOrderItems     OrderItem[]              @relation("ProducerOrderItems")
-  buyerOrders            Order[]                  @relation("BuyerOrders")
-  mercadopagoConnection  MercadoPagoConnection?
-  mercadopagoOAuthStates MercadoPagoOAuthState[]
-  producerSubscription   ProducerSubscription?
-  notifications          Notification[]
-  bundles                ProducerBundle[]
-  coupons                Coupon[]
-  playlists              Playlist[]
-  beatLikes              BeatLike[]
-  favoriteProducers      ProducerFavorite[]
-  favoritedBy            ProducerFavorite[]       @relation("FavoritedProducer")
-  rewardAccount          RewardAccount?
-  referredOrders         Order[]                  @relation("ReferralProducer")
-  offersMade             Offer[]                  @relation("BuyerOffers")
-  offersReceived         Offer[]                  @relation("ProducerOffers")
-  offerMessages          OfferMessage[]
+  id                           String                       @id @default(uuid()) @db.Uuid
+  email                        String                       @unique @db.VarChar(320)
+  username                     String?                      @unique @db.VarChar(80)
+  referralCode                 String?                      @unique @db.VarChar(32)
+  displayName                  String                       @db.VarChar(120)
+  storeName                    String?                      @db.VarChar(120)
+  bio                          String?                      @db.VarChar(500)
+  socialLinks                  Json?
+  publicContactEmail           String?                      @db.VarChar(320)
+  paypalEmail                  String?                      @db.VarChar(320)
+  avatarAssetId                String?                      @unique @db.Uuid
+  role                         UserRole                     @default(BUYER)
+  musicPreferences             String[]                     @default([])
+  surpriseMe                   Boolean                      @default(false)
+  isActive                     Boolean                      @default(true)
+  emailVerifiedAt              DateTime?
+  createdAt                    DateTime                     @default(now())
+  updatedAt                    DateTime                     @updatedAt
+  memberships                  Membership[]
+  digitalProducts              DigitalProduct[]
+  digitalProductCollaborations DigitalProductCollaborator[] @relation("DigitalProductCollaboratorUser")
+  serviceOfferings             ServiceOffering[]
+  digitalPurchases             DigitalProductPurchase[]     @relation("BuyerDigitalPurchases")
+  buyerServiceOrders           ServiceOrder[]               @relation("BuyerServiceOrders")
+  producerServiceOrders        ServiceOrder[]               @relation("ProducerServiceOrders")
+  auditLogs                    AuditLog[]
+  identities                   AuthIdentity[]
+  fileAssets                   FileAsset[]
+  avatarAsset                  FileAsset?                   @relation("UserAvatar", fields: [avatarAssetId], references: [id], onDelete: SetNull)
+  emailVerificationCodes       EmailVerificationCode[]
+  beats                        Beat[]
+  licensePresets               LicensePreset[]
+  producerOrderItems           OrderItem[]                  @relation("ProducerOrderItems")
+  buyerOrders                  Order[]                      @relation("BuyerOrders")
+  mercadopagoConnection        MercadoPagoConnection?
+  mercadopagoOAuthStates       MercadoPagoOAuthState[]
+  producerSubscription         ProducerSubscription?
+  notifications                Notification[]
+  bundles                      ProducerBundle[]
+  coupons                      Coupon[]
+  playlists                    Playlist[]
+  beatLikes                    BeatLike[]
+  favoriteProducers            ProducerFavorite[]
+  favoritedBy                  ProducerFavorite[]           @relation("FavoritedProducer")
+  rewardAccount                RewardAccount?
+  referredOrders               Order[]                      @relation("ReferralProducer")
+  offersMade                   Offer[]                      @relation("BuyerOffers")
+  offersReceived               Offer[]                      @relation("ProducerOffers")
+  offerMessages                OfferMessage[]
 
   @@index([role])
   @@map("users")
@@ -341,28 +353,29 @@ model EmailVerificationCode {
 }
 
 model FileAsset {
-  id                     String               @id @default(uuid()) @db.Uuid
-  ownerId                String               @db.Uuid
-  kind                   FileAssetKind        @default(AUDIO)
-  status                 FileAssetStatus      @default(PENDING)
-  objectKey              String               @unique @db.VarChar(512)
-  originalName           String               @db.VarChar(255)
-  extension              String               @db.VarChar(10)
-  mimeType               String               @db.VarChar(120)
-  sizeBytes              Int
-  etag                   String?              @db.VarChar(255)
-  createdAt              DateTime             @default(now())
-  updatedAt              DateTime             @updatedAt
-  owner                  User                 @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  avatarUser             User?                @relation("UserAvatar")
-  audioBeat              Beat?                @relation("BeatAudio")
-  coverBeat              Beat?                @relation("BeatCover")
-  beatFiles              BeatFile[]
-  digitalProductCovers   DigitalProduct[]     @relation("DigitalProductCover")
-  digitalProductPreviews DigitalProduct[]     @relation("DigitalProductPreview")
-  digitalProductFiles    DigitalProductFile[]
-  serviceOrderFiles      ServiceOrderFile[]
-  serviceDeliveries      ServiceDelivery[]
+  id                         String                  @id @default(uuid()) @db.Uuid
+  ownerId                    String                  @db.Uuid
+  kind                       FileAssetKind           @default(AUDIO)
+  status                     FileAssetStatus         @default(PENDING)
+  objectKey                  String                  @unique @db.VarChar(512)
+  originalName               String                  @db.VarChar(255)
+  extension                  String                  @db.VarChar(10)
+  mimeType                   String                  @db.VarChar(120)
+  sizeBytes                  Int
+  etag                       String?                 @db.VarChar(255)
+  createdAt                  DateTime                @default(now())
+  updatedAt                  DateTime                @updatedAt
+  owner                      User                    @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  avatarUser                 User?                   @relation("UserAvatar")
+  audioBeat                  Beat?                   @relation("BeatAudio")
+  coverBeat                  Beat?                   @relation("BeatCover")
+  beatFiles                  BeatFile[]
+  digitalProductCovers       DigitalProduct[]        @relation("DigitalProductCover")
+  digitalProductPreviews     DigitalProduct[]        @relation("DigitalProductPreview")
+  digitalProductPreviewItems DigitalProductPreview[]
+  digitalProductFiles        DigitalProductFile[]
+  serviceOrderFiles          ServiceOrderFile[]
+  serviceDeliveries          ServiceDelivery[]
 
   @@index([ownerId, createdAt])
   @@index([ownerId, kind, createdAt])
@@ -408,33 +421,99 @@ model Beat {
 }
 
 model DigitalProduct {
-  id                  String                   @id @default(uuid()) @db.Uuid
-  ownerId             String                   @db.Uuid
-  coverAssetId        String?                  @db.Uuid
-  previewAudioAssetId String?                  @db.Uuid
-  title               String                   @db.VarChar(160)
-  slug                String                   @unique @db.VarChar(190)
-  description         String?                  @db.Text
-  type                DigitalProductType       @default(SOUND_KIT)
+  id                  String                       @id @default(uuid()) @db.Uuid
+  ownerId             String                       @db.Uuid
+  coverAssetId        String?                      @db.Uuid
+  previewAudioAssetId String?                      @db.Uuid
+  title               String                       @db.VarChar(160)
+  slug                String                       @unique @db.VarChar(190)
+  description         String?                      @db.Text
+  type                DigitalProductType           @default(SOUND_KIT)
   tags                String[]
-  genre               String?                  @db.VarChar(80)
+  genre               String?                      @db.VarChar(80)
   bpm                 Int?
   priceCents          Int
-  licenseName         String                   @db.VarChar(120)
-  licenseTerms        String?                  @db.Text
-  clearanceNote       String?                  @db.VarChar(500)
-  status              DigitalProductStatus     @default(DRAFT)
-  createdAt           DateTime                 @default(now())
-  updatedAt           DateTime                 @updatedAt
-  owner               User                     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  coverAsset          FileAsset?               @relation("DigitalProductCover", fields: [coverAssetId], references: [id], onDelete: SetNull)
-  previewAudioAsset   FileAsset?               @relation("DigitalProductPreview", fields: [previewAudioAssetId], references: [id], onDelete: SetNull)
+  soundCount          Int                          @default(0)
+  licenseName         String                       @db.VarChar(120)
+  licenseTerms        String?                      @db.Text
+  clearanceNote       String?                      @db.VarChar(500)
+  status              DigitalProductStatus         @default(DRAFT)
+  visibility          DigitalProductVisibility     @default(PRIVATE)
+  scheduledAt         DateTime?
+  createdAt           DateTime                     @default(now())
+  updatedAt           DateTime                     @updatedAt
+  owner               User                         @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  coverAsset          FileAsset?                   @relation("DigitalProductCover", fields: [coverAssetId], references: [id], onDelete: SetNull)
+  previewAudioAsset   FileAsset?                   @relation("DigitalProductPreview", fields: [previewAudioAssetId], references: [id], onDelete: SetNull)
   files               DigitalProductFile[]
+  previews            DigitalProductPreview[]
+  licenses            DigitalProductLicense[]
+  collaborators       DigitalProductCollaborator[]
   purchases           DigitalProductPurchase[]
 
   @@index([ownerId, status, createdAt])
   @@index([status, type, createdAt])
+  @@index([status, visibility, scheduledAt, createdAt])
   @@map("digital_products")
+}
+
+model DigitalProductPreview {
+  id        String         @id @default(uuid()) @db.Uuid
+  productId String         @db.Uuid
+  assetId   String         @db.Uuid
+  label     String?        @db.VarChar(160)
+  sortOrder Int            @default(0)
+  createdAt DateTime       @default(now())
+  product   DigitalProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
+  asset     FileAsset      @relation(fields: [assetId], references: [id], onDelete: Restrict)
+
+  @@unique([productId, assetId])
+  @@index([productId, sortOrder])
+  @@map("digital_product_previews")
+}
+
+model DigitalProductLicense {
+  id                  String                   @id @default(uuid()) @db.Uuid
+  productId           String                   @db.Uuid
+  kind                SoundKitLicenseKind      @default(ROYALTY_FREE)
+  name                String                   @db.VarChar(120)
+  priceCents          Int
+  deliveryFormat      String                   @db.VarChar(120)
+  terms               String?                  @db.Text
+  royaltyFree         Boolean                  @default(true)
+  futureParticipation Boolean                  @default(false)
+  profitShareBps      Int                      @default(0)
+  publishingShareBps  Int                      @default(0)
+  commercialUse       Boolean                  @default(true)
+  requiresCredit      Boolean                  @default(false)
+  enabled             Boolean                  @default(true)
+  sortOrder           Int                      @default(0)
+  createdAt           DateTime                 @default(now())
+  updatedAt           DateTime                 @updatedAt
+  product             DigitalProduct           @relation(fields: [productId], references: [id], onDelete: Cascade)
+  purchases           DigitalProductPurchase[]
+
+  @@index([productId, enabled, sortOrder])
+  @@map("digital_product_licenses")
+}
+
+model DigitalProductCollaborator {
+  id                 String         @id @default(uuid()) @db.Uuid
+  productId          String         @db.Uuid
+  userId             String?        @db.Uuid
+  name               String         @db.VarChar(120)
+  email              String?        @db.VarChar(320)
+  role               String?        @db.VarChar(80)
+  profitShareBps     Int            @default(0)
+  publishingShareBps Int            @default(0)
+  sortOrder          Int            @default(0)
+  createdAt          DateTime       @default(now())
+  product            DigitalProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
+  user               User?          @relation("DigitalProductCollaboratorUser", fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([productId, sortOrder])
+  @@index([userId])
+  @@map("digital_product_collaborators")
 }
 
 model DigitalProductFile {
@@ -454,23 +533,47 @@ model DigitalProductFile {
 }
 
 model DigitalProductPurchase {
-  id                String                @id @default(uuid()) @db.Uuid
-  productId         String                @db.Uuid
-  buyerId           String?               @db.Uuid
-  buyerEmail        String                @db.VarChar(320)
-  currency          String                @default("ARS") @db.VarChar(3)
-  priceCents        Int
-  status            DigitalPurchaseStatus @default(PENDING)
-  providerPaymentId String?               @unique @db.VarChar(120)
-  accessTokenHash   String?               @unique @db.VarChar(64)
-  createdAt         DateTime              @default(now())
-  updatedAt         DateTime              @updatedAt
-  product           DigitalProduct        @relation(fields: [productId], references: [id], onDelete: Restrict)
-  buyer             User?                 @relation("BuyerDigitalPurchases", fields: [buyerId], references: [id], onDelete: SetNull)
+  id                   String                   @id @default(uuid()) @db.Uuid
+  productId            String                   @db.Uuid
+  licenseId            String?                  @db.Uuid
+  buyerId              String?                  @db.Uuid
+  buyerEmail           String                   @db.VarChar(320)
+  currency             String                   @default("ARS") @db.VarChar(3)
+  priceCents           Int
+  licenseNameSnapshot  String?                  @db.VarChar(120)
+  licenseKindSnapshot  SoundKitLicenseKind?
+  licenseTermsSnapshot String?                  @db.Text
+  profitShareBps       Int                      @default(0)
+  publishingShareBps   Int                      @default(0)
+  status               DigitalPurchaseStatus    @default(PENDING)
+  providerPaymentId    String?                  @unique @db.VarChar(120)
+  accessTokenHash      String?                  @unique @db.VarChar(64)
+  createdAt            DateTime                 @default(now())
+  updatedAt            DateTime                 @updatedAt
+  product              DigitalProduct           @relation(fields: [productId], references: [id], onDelete: Restrict)
+  license              DigitalProductLicense?   @relation(fields: [licenseId], references: [id], onDelete: SetNull)
+  buyer                User?                    @relation("BuyerDigitalPurchases", fields: [buyerId], references: [id], onDelete: SetNull)
+  contract             DigitalPurchaseContract?
 
   @@index([productId, status, createdAt])
   @@index([buyerId, createdAt])
   @@map("digital_product_purchases")
+}
+
+model DigitalPurchaseContract {
+  id          String                 @id @default(uuid()) @db.Uuid
+  purchaseId  String                 @unique @db.Uuid
+  status      PurchaseContractStatus @default(PENDING)
+  version     Int                    @default(1)
+  content     String                 @db.Text
+  contentHash String                 @db.VarChar(64)
+  acceptedAt  DateTime?
+  createdAt   DateTime               @default(now())
+  updatedAt   DateTime               @updatedAt
+  purchase    DigitalProductPurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@map("digital_purchase_contracts")
 }
 
 model ServiceOffering {

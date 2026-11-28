@@ -12,6 +12,14 @@ export class QuotePaymentItemDto {
 export class QuotePaymentDto {
   @IsOptional()
   @IsUUID()
+  digitalProductId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  digitalProductLicenseId?: string;
+
+  @IsOptional()
+  @IsUUID()
   beatId?: string;
 
   @IsOptional()

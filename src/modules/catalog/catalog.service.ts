@@ -81,6 +81,7 @@ export interface PublicCatalogBeatView extends BeatView {
     username: string;
     displayName: string;
     avatarUrl: string | null;
+    verified: boolean;
   };
 }
 
@@ -259,7 +260,7 @@ export class CatalogService {
       take: pageSize,
       orderBy,
       include: {
-        owner: { select: { username: true, displayName: true, avatarAsset: true } },
+        owner: { select: { username: true, displayName: true, avatarAsset: true, emailVerifiedAt: true } },
         licenses: { where: { enabled: true }, orderBy: { sortOrder: 'asc' } },
         audioAsset: true,
         coverAsset: true,
@@ -280,6 +281,7 @@ export class CatalogService {
             username: beat.owner.username ?? this.identity.slugify(beat.owner.displayName),
             displayName: beat.owner.displayName,
             avatarUrl: producerAvatar?.imageUrl ?? null,
+            verified: Boolean(beat.owner.emailVerifiedAt),
           },
         };
       }),

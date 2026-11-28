@@ -4,8 +4,8 @@ import { Public } from '../../common/decorators/public.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
 import type { AuthenticatedRequest } from '../../common/guards/session.guard';
 import {
-  AttachDigitalProductFileDto, CreateDigitalProductDto, CreateServiceOfferingDto, CreateServiceOrderDto,
-  AttachServiceOrderFileDto, DeliverServiceOrderDto, UpdateDigitalProductDto, UpdateServiceOfferingDto, UpdateServiceOrderStatusDto,
+  AttachDigitalProductFileDto, AttachDigitalProductPreviewDto, CreateDigitalProductDto, CreateDigitalProductLicenseDto, CreateServiceOfferingDto, CreateServiceOrderDto,
+  AttachServiceOrderFileDto, DeliverServiceOrderDto, UpdateDigitalProductDto, UpdateDigitalProductLicenseDto, UpdateServiceOfferingDto, UpdateServiceOrderStatusDto,
 } from './products.dto';
 import { ProductsService } from './products.service';
 
@@ -17,6 +17,10 @@ export class DigitalProductsController {
   @Get('mine') mine(@Req() request: AuthenticatedRequest) { return this.products.listMineDigitalProducts(request.user!.id); }
   @Patch(':id') update(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() dto: UpdateDigitalProductDto) { return this.products.updateDigitalProduct(request.user!.id, id, dto); }
   @Post(':id/files') attach(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() dto: AttachDigitalProductFileDto) { return this.products.attachDigitalProductFile(request.user!.id, id, dto); }
+  @Post(':id/previews') attachPreview(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() dto: AttachDigitalProductPreviewDto) { return this.products.attachDigitalProductPreview(request.user!.id, id, dto); }
+  @Post(':id/licenses') createLicense(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() dto: CreateDigitalProductLicenseDto) { return this.products.createDigitalProductLicense(request.user!.id, id, dto); }
+  @Patch(':id/licenses/:licenseId') updateLicense(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string, @Param('licenseId', new ParseUUIDPipe()) licenseId: string, @Body() dto: UpdateDigitalProductLicenseDto) { return this.products.updateDigitalProductLicense(request.user!.id, id, licenseId, dto); }
+  @Get(':id/license-sales') sales(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string) { return this.products.listDigitalProductLicenseSales(request.user!.id, id); }
 }
 
 @Controller('public/digital-products')
@@ -71,5 +75,11 @@ export class DigitalPurchasesController {
   @Get(':id/downloads')
   downloads(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string, @Headers('x-purchase-access-token') accessToken?: string, @Query('accessToken') queryToken?: string) {
     return this.products.getDigitalPurchaseDownloads(id, request.user?.id, accessToken ?? queryToken);
+  }
+
+  @Public()
+  @Get(':id/contract')
+  contract(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string, @Headers('x-purchase-access-token') accessToken?: string, @Query('accessToken') queryToken?: string) {
+    return this.products.getDigitalPurchaseContract(id, request.user?.id, accessToken ?? queryToken);
   }
 }

@@ -11,6 +11,8 @@ import {
   BeatLicenseType,
   DigitalProductStatus,
   DigitalPurchaseStatus,
+  DigitalProductVisibility,
+  SoundKitLicenseKind,
   DiscountType,
   OrderStatus,
   OfferStatus,
@@ -505,10 +507,14 @@ export class PaymentsService {
 
   private async createDigitalProductPayment(dto: CreateMercadoPagoPaymentDto, buyerId?: string) {
     const product = await this.prisma.digitalProduct.findFirst({
-      where: { id: dto.digitalProductId, status: DigitalProductStatus.PUBLISHED, owner: { isActive: true, role: UserRole.PRODUCER } },
+      where: { id: dto.digitalProductId, status: DigitalProductStatus.PUBLISHED, visibility: { in: [DigitalProductVisibility.PUBLIC, DigitalProductVisibility.UNLISTED] }, OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }], owner: { isActive: true, role: UserRole.PRODUCER } },
       include: { owner: { select: { id: true } } },
     });
     if (!product) throw new BadRequestException('El sound kit no está disponible.');
+    const license = await this.prisma.digitalProductLicense.findFirst({ where: { productId: product.id, id: dto.digitalProductLicenseId, enabled: true } })
+      ?? await this.prisma.digitalProductLicense.findFirst({ where: { productId: product.id, enabled: true }, orderBy: { sortOrder: 'asc' } });
+    if (!license) throw new BadRequestException('El sound kit no tiene una licencia disponible.');
+    const collaborators = await this.prisma.digitalProductCollaborator.findMany({ where: { productId: product.id }, orderBy: { sortOrder: 'asc' } });
     const sellerAccessToken = await this.mercadoPagoAccessToken(product.owner.id);
     const externalReference = `digital_${randomUUID()}`;
     const purchaseAccessToken = buyerId ? null : randomBytes(32).toString('base64url');
@@ -518,35 +524,43 @@ export class PaymentsService {
         buyerId: buyerId ?? undefined,
         buyerEmail: dto.buyerEmail.trim().toLowerCase(),
         currency: this.config.get<string>('mercadopago.currencyId') ?? 'ARS',
-        priceCents: product.priceCents,
+        priceCents: license.priceCents,
+        licenseId: license.id,
+        licenseNameSnapshot: license.name,
+        licenseKindSnapshot: license.kind,
+        licenseTermsSnapshot: license.terms,
+        profitShareBps: license.profitShareBps,
+        publishingShareBps: license.publishingShareBps,
         accessTokenHash: purchaseAccessToken ? this.hashPurchaseAccessToken(purchaseAccessToken) : undefined,
+        contract: { create: { status: PurchaseContractStatus.PENDING, content: this.digitalProductContract(product, license, collaborators, dto.buyerEmail.trim().toLowerCase()), contentHash: '' } },
       },
     });
+    const contractContent = this.digitalProductContract(product, license, collaborators, dto.buyerEmail.trim().toLowerCase(), purchase.id);
+    await this.prisma.digitalPurchaseContract.update({ where: { purchaseId: purchase.id }, data: { content: contractContent, contentHash: createHash('sha256').update(contractContent).digest('hex') } });
     const feePercent = Math.max(0, Math.min(100, this.config.get<number>('mercadopago.marketplaceFeePercent') ?? 10));
-    const marketplaceFeeCents = Math.round((product.priceCents * feePercent) / 100);
+    const marketplaceFeeCents = Math.round((license.priceCents * feePercent) / 100);
     try {
       const response = await this.mercadoPagoPayment(sellerAccessToken).create({
         body: {
-          transaction_amount: product.priceCents / 100,
-          description: `Mundo Sonoro · ${product.title}`,
+          transaction_amount: license.priceCents / 100,
+          description: `Mundo Sonoro · ${product.title} · ${license.name}`,
           token: dto.token,
           installments: dto.installments,
           payment_method_id: dto.paymentMethodId,
           ...(dto.issuerId ? { issuer_id: dto.issuerId } : {}),
           payer: { email: dto.buyerEmail.trim().toLowerCase() },
-          application_fee: marketplaceFeeCents / 100,
+          application_fee: Math.round((license.priceCents * feePercent) / 100) / 100,
           external_reference: externalReference,
           ...(this.config.get<string>('mercadopago.webhookUrl') ? { notification_url: this.config.get<string>('mercadopago.webhookUrl') } : {}),
-          metadata: { digitalProductPurchaseId: purchase.id, digitalProductId: product.id },
+          metadata: { digitalProductPurchaseId: purchase.id, digitalProductId: product.id, digitalProductLicenseId: license.id },
         },
         requestOptions: { idempotencyKey: externalReference },
       });
       const paymentStatus = this.mapPaymentStatus(response.status);
-      await this.prisma.digitalProductPurchase.update({
-        where: { id: purchase.id },
-        data: { providerPaymentId: response.id?.toString(), status: paymentStatus === PaymentStatus.APPROVED ? DigitalPurchaseStatus.PAID : DigitalPurchaseStatus.PENDING },
-      });
-      return { digitalProductPurchaseId: purchase.id, paymentId: response.id?.toString() ?? null, status: response.status ?? 'pending', statusDetail: response.status_detail ?? null, totalCents: product.priceCents, ...(purchaseAccessToken ? { purchaseAccessToken } : {}) };
+      const purchaseStatus = paymentStatus === PaymentStatus.APPROVED ? DigitalPurchaseStatus.PAID : DigitalPurchaseStatus.PENDING;
+      await this.prisma.digitalProductPurchase.update({ where: { id: purchase.id }, data: { providerPaymentId: response.id?.toString(), status: purchaseStatus } });
+      if (purchaseStatus === DigitalPurchaseStatus.PAID) await this.prisma.digitalPurchaseContract.update({ where: { purchaseId: purchase.id }, data: { status: PurchaseContractStatus.ACTIVE, acceptedAt: new Date() } });
+      return { digitalProductPurchaseId: purchase.id, digitalProductLicenseId: license.id, paymentId: response.id?.toString() ?? null, status: response.status ?? 'pending', statusDetail: response.status_detail ?? null, totalCents: license.priceCents, ...(purchaseAccessToken ? { purchaseAccessToken } : {}) };
     } catch (error) {
       await this.prisma.digitalProductPurchase.update({ where: { id: purchase.id }, data: { status: DigitalPurchaseStatus.CANCELLED } });
       if (error instanceof BadRequestException) throw error;
@@ -593,6 +607,13 @@ export class PaymentsService {
   }
 
   async quoteMercadoPagoPayment(dto: QuotePaymentDto) {
+    if (dto.digitalProductId) {
+      const product = await this.prisma.digitalProduct.findFirst({ where: { id: dto.digitalProductId, status: DigitalProductStatus.PUBLISHED, visibility: { in: [DigitalProductVisibility.PUBLIC, DigitalProductVisibility.UNLISTED] }, OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }], owner: { isActive: true, role: UserRole.PRODUCER } } });
+      if (!product) throw new BadRequestException('El sound kit no está disponible.');
+      const license = await this.prisma.digitalProductLicense.findFirst({ where: { id: dto.digitalProductLicenseId, productId: product.id, enabled: true } }) ?? await this.prisma.digitalProductLicense.findFirst({ where: { productId: product.id, enabled: true }, orderBy: { sortOrder: 'asc' } });
+      if (!license) throw new BadRequestException('El sound kit no tiene una licencia disponible.');
+      return { subtotalCents: license.priceCents, discountCents: 0, totalCents: license.priceCents, referralApplied: false, itemCount: 1, digitalProductLicenseId: license.id };
+    }
     const hasCart = Boolean(dto.items?.length);
     const selectionCount = [Boolean(dto.beatId), Boolean(dto.bundleId), hasCart].filter(Boolean).length;
     if (selectionCount === 0) throw new BadRequestException('Seleccioná un beat, un paquete o artículos del carrito.');
@@ -907,6 +928,8 @@ export class PaymentsService {
             ? DigitalPurchaseStatus.CANCELLED
             : DigitalPurchaseStatus.PENDING;
       await this.prisma.digitalProductPurchase.update({ where: { id: digitalPurchase.id }, data: { status: purchaseStatus } });
+      if (purchaseStatus === DigitalPurchaseStatus.PAID) await this.prisma.digitalPurchaseContract.updateMany({ where: { purchaseId: digitalPurchase.id }, data: { status: PurchaseContractStatus.ACTIVE, acceptedAt: new Date() } });
+      if (purchaseStatus === DigitalPurchaseStatus.REFUNDED || purchaseStatus === DigitalPurchaseStatus.CANCELLED) await this.prisma.digitalPurchaseContract.updateMany({ where: { purchaseId: digitalPurchase.id }, data: { status: PurchaseContractStatus.VOID } });
       return { received: true };
     }
 
@@ -1380,6 +1403,40 @@ export class PaymentsService {
       default:
         return PaymentStatus.PENDING;
     }
+  }
+
+  private digitalProductContract(product: any, license: any, collaborators: any[], buyerEmail: string, purchaseId?: string) {
+    const collaboratorLines = collaborators.length
+      ? collaborators.map((item) => `- ${item.name}${item.role ? ` (${item.role})` : ''}: profit share ${item.profitShareBps / 100}% · publishing share ${item.publishingShareBps / 100}%.`).join('\n')
+      : '- El productor titular declara no haber informado colaboradores adicionales.';
+    return [
+      'CONTRATO DE LICENCIA DE SOUND KIT — MUNDO SONORO',
+      '',
+      `Compra: ${purchaseId ?? 'pendiente de generar'}`,
+      `Comprador: ${buyerEmail}`,
+      `Producto: ${product.title}`,
+      `Cantidad de sonidos declarada: ${product.soundCount ?? 0}`,
+      `Licencia: ${license.name}`,
+      `Modalidad: ${license.kind === SoundKitLicenseKind.FUTURE_PARTICIPATION ? 'participación futura' : 'royalty-free'}`,
+      `Precio: ${license.priceCents} centavos de la moneda de la orden`,
+      '',
+      'ALCANCE:',
+      `- El comprador recibe acceso a los archivos digitales entregables del sound kit y puede utilizarlos según esta licencia.${license.commercialUse ? ' Se permite el uso comercial.' : ' No se permite el uso comercial.'}`,
+      `- Formato de entrega: ${license.deliveryFormat}.`,
+      `- Crédito requerido: ${license.requiresCredit ? 'sí' : 'no'}.`,
+      '',
+      'PARTICIPACIÓN:',
+      license.futureParticipation
+        ? `- La licencia contempla una participación futura de ${license.profitShareBps / 100}% sobre profit share y ${license.publishingShareBps / 100}% sobre publishing share, según los usos y liquidaciones que correspondan.`
+        : '- Esta licencia es royalty-free y no genera participación futura para el vendedor por los usos posteriores del comprador.',
+      '',
+      'COLABORADORES DECLARADOS:',
+      collaboratorLines,
+      '',
+      `Términos específicos: ${license.terms?.trim() || 'No se agregaron términos adicionales.'}`,
+      '',
+      'La licencia y estos términos quedan congelados en este contrato cuando la orden figura como PAID. Los cambios posteriores del sound kit o de sus licencias no modifican esta compra histórica.',
+    ].join('\n');
   }
 
   private mapOrderStatus(status: PaymentStatus): OrderStatus {

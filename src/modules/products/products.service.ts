@@ -6,13 +6,16 @@ import {
 } from '@nestjs/common';
 import {
   DigitalProductFileRole,
+  DigitalProductVisibility,
   DigitalProductStatus,
   DigitalProductType,
+  DigitalPurchaseStatus,
   FileAssetKind,
   FileAssetStatus,
   Prisma,
   ServiceOfferingStatus,
   ServiceOrderStatus,
+  SoundKitLicenseKind,
 } from '@prisma/client';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service';
@@ -20,12 +23,16 @@ import { FilesService } from '../files/files.service';
 import { IdentityService } from '../identity/identity.service';
 import {
   AttachDigitalProductFileDto,
+  AttachDigitalProductPreviewDto,
   AttachServiceOrderFileDto,
   CreateDigitalProductDto,
+  CreateDigitalProductCollaboratorDto,
+  CreateDigitalProductLicenseDto,
   CreateServiceOfferingDto,
   CreateServiceOrderDto,
   DeliverServiceOrderDto,
   UpdateDigitalProductDto,
+  UpdateDigitalProductLicenseDto,
   UpdateServiceOfferingDto,
   UpdateServiceOrderStatusDto,
 } from './products.dto';
@@ -39,9 +46,12 @@ export class ProductsService {
   ) {}
 
   async createDigitalProduct(ownerId: string, dto: CreateDigitalProductDto) {
-    await this.assertAsset(ownerId, dto.previewAudioAssetId, FileAssetKind.AUDIO);
+    const previewAssetIds = [...new Set([dto.previewAudioAssetId, ...(dto.previewAudioAssetIds ?? [])])];
+    for (const assetId of previewAssetIds) await this.assertAsset(ownerId, assetId, FileAssetKind.AUDIO);
     if (dto.coverAssetId) await this.assertAsset(ownerId, dto.coverAssetId, FileAssetKind.IMAGE);
     const status = dto.status ?? DigitalProductStatus.DRAFT;
+    const visibility = dto.visibility ?? (status === DigitalProductStatus.PUBLISHED ? DigitalProductVisibility.PUBLIC : DigitalProductVisibility.PRIVATE);
+    this.validateCollaborators(dto.collaborators ?? []);
     const product = await this.prisma.digitalProduct.create({
       data: {
         ownerId,
@@ -53,11 +63,17 @@ export class ProductsService {
         genre: dto.genre?.trim() || null,
         bpm: dto.bpm,
         priceCents: dto.priceCents,
+        soundCount: dto.soundCount ?? 0,
         licenseName: dto.licenseName.trim(),
         licenseTerms: dto.licenseTerms?.trim() || null,
         clearanceNote: dto.clearanceNote?.trim() || null,
-        previewAudioAssetId: dto.previewAudioAssetId,
+        previewAudioAssetId: previewAssetIds[0],
         coverAssetId: dto.coverAssetId,
+        visibility,
+        scheduledAt: dto.scheduledAt ? new Date(dto.scheduledAt) : null,
+        licenses: { create: this.licenseData(dto.licenses, dto.licenseName, dto.priceCents, dto.licenseTerms) },
+        previews: { create: previewAssetIds.map((assetId, index) => ({ assetId, label: index === 0 ? 'Preview principal' : `Preview ${index + 1}`, sortOrder: index })) },
+        collaborators: dto.collaborators?.length ? { create: dto.collaborators.map((item, index) => this.collaboratorData(item, index)) } : undefined,
         status,
       },
       include: this.productInclude(),
@@ -87,11 +103,14 @@ export class ProductsService {
         ...(dto.genre !== undefined ? { genre: dto.genre?.trim() || null } : {}),
         ...(dto.bpm !== undefined ? { bpm: dto.bpm } : {}),
         ...(dto.priceCents !== undefined ? { priceCents: dto.priceCents } : {}),
+        ...(dto.soundCount !== undefined ? { soundCount: dto.soundCount } : {}),
         ...(dto.licenseName !== undefined ? { licenseName: dto.licenseName.trim() } : {}),
         ...(dto.licenseTerms !== undefined ? { licenseTerms: dto.licenseTerms?.trim() || null } : {}),
         ...(dto.clearanceNote !== undefined ? { clearanceNote: dto.clearanceNote?.trim() || null } : {}),
         ...(dto.previewAudioAssetId !== undefined ? { previewAudioAssetId: dto.previewAudioAssetId } : {}),
         ...(dto.coverAssetId !== undefined ? { coverAssetId: dto.coverAssetId } : {}),
+        ...(dto.scheduledAt !== undefined ? { scheduledAt: dto.scheduledAt ? new Date(dto.scheduledAt) : null } : {}),
+        ...(dto.visibility !== undefined ? { visibility: dto.visibility } : {}),
         ...(dto.status !== undefined ? { status: dto.status } : {}),
       },
       include: this.productInclude(),
@@ -109,23 +128,76 @@ export class ProductsService {
     });
   }
 
+  async attachDigitalProductPreview(ownerId: string, productId: string, dto: AttachDigitalProductPreviewDto) {
+    await this.findOwnedProduct(ownerId, productId);
+    await this.assertAsset(ownerId, dto.assetId, FileAssetKind.AUDIO);
+    return this.prisma.digitalProductPreview.create({
+      data: { productId, assetId: dto.assetId, label: dto.label?.trim() || null, sortOrder: dto.sortOrder ?? 0 },
+      include: { asset: true },
+    });
+  }
+
+  async createDigitalProductLicense(ownerId: string, productId: string, dto: CreateDigitalProductLicenseDto) {
+    await this.findOwnedProduct(ownerId, productId);
+    this.validateLicense(dto);
+    return this.prisma.digitalProductLicense.create({ data: { productId, ...this.licenseData([dto])[0] } });
+  }
+
+  async updateDigitalProductLicense(ownerId: string, productId: string, licenseId: string, dto: UpdateDigitalProductLicenseDto) {
+    await this.findOwnedProduct(ownerId, productId);
+    const current = await this.prisma.digitalProductLicense.findFirst({ where: { id: licenseId, productId } });
+    if (!current) throw new NotFoundException('Licencia de sound kit no encontrada.');
+    const merged = { ...current, ...dto } as CreateDigitalProductLicenseDto;
+    this.validateLicense(merged);
+    return this.prisma.digitalProductLicense.update({ where: { id: licenseId }, data: {
+      ...(dto.kind !== undefined ? { kind: dto.kind } : {}), ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
+      ...(dto.priceCents !== undefined ? { priceCents: dto.priceCents } : {}), ...(dto.deliveryFormat !== undefined ? { deliveryFormat: dto.deliveryFormat?.trim() || 'ZIP / archivos digitales' } : {}),
+      ...(dto.terms !== undefined ? { terms: dto.terms?.trim() || null } : {}), ...(dto.royaltyFree !== undefined ? { royaltyFree: dto.royaltyFree } : {}),
+      ...(dto.futureParticipation !== undefined ? { futureParticipation: dto.futureParticipation } : {}), ...(dto.profitShareBps !== undefined ? { profitShareBps: dto.profitShareBps } : {}),
+      ...(dto.publishingShareBps !== undefined ? { publishingShareBps: dto.publishingShareBps } : {}), ...(dto.commercialUse !== undefined ? { commercialUse: dto.commercialUse } : {}),
+      ...(dto.requiresCredit !== undefined ? { requiresCredit: dto.requiresCredit } : {}), ...(dto.enabled !== undefined ? { enabled: dto.enabled } : {}),
+      ...(dto.sortOrder !== undefined ? { sortOrder: dto.sortOrder } : {}),
+    } });
+  }
+
+  async listDigitalProductLicenseSales(ownerId: string, productId: string) {
+    await this.findOwnedProduct(ownerId, productId);
+    const purchases = await this.prisma.digitalProductPurchase.findMany({
+      where: { productId }, orderBy: { createdAt: 'desc' },
+      include: { license: true, contract: true, buyer: { select: { id: true, displayName: true, email: true } } },
+    });
+    return purchases.map((purchase) => ({
+      id: purchase.id, status: purchase.status, buyerEmail: purchase.buyerEmail, buyer: purchase.buyer,
+      priceCents: purchase.priceCents, currency: purchase.currency, licenseId: purchase.licenseId,
+      licenseName: purchase.licenseNameSnapshot ?? purchase.license?.name ?? 'Licencia histórica',
+      licenseKind: purchase.licenseKindSnapshot ?? purchase.license?.kind ?? SoundKitLicenseKind.ROYALTY_FREE,
+      profitShareBps: purchase.profitShareBps, publishingShareBps: purchase.publishingShareBps,
+      contractId: purchase.contract?.id ?? null, contractStatus: purchase.contract?.status ?? null,
+      createdAt: purchase.createdAt.toISOString(), updatedAt: purchase.updatedAt.toISOString(),
+    }));
+  }
+
   async listPublicDigitalProducts(q?: string, type?: DigitalProductType) {
     const products = await this.prisma.digitalProduct.findMany({
       where: {
         status: DigitalProductStatus.PUBLISHED,
+        visibility: DigitalProductVisibility.PUBLIC,
         owner: { isActive: true, role: 'PRODUCER' },
         ...(type ? { type } : {}),
-        ...(q?.trim() ? { OR: [
-          { title: { contains: q.trim(), mode: 'insensitive' } },
-          { description: { contains: q.trim(), mode: 'insensitive' } },
-          { genre: { contains: q.trim(), mode: 'insensitive' } },
-          { owner: { displayName: { contains: q.trim(), mode: 'insensitive' } } },
-        ] } : {}),
+        AND: [
+          { OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }] },
+          ...(q?.trim() ? [{ OR: [
+          { title: { contains: q.trim(), mode: 'insensitive' as const } },
+          { description: { contains: q.trim(), mode: 'insensitive' as const } },
+          { genre: { contains: q.trim(), mode: 'insensitive' as const } },
+          { owner: { displayName: { contains: q.trim(), mode: 'insensitive' as const } } },
+          ] }] : []),
+        ],
       },
       orderBy: { createdAt: 'desc' },
       include: { ...this.productInclude(), owner: { select: { username: true, displayName: true } } },
     });
-    return Promise.all(products.map(async (product) => ({
+    return Promise.all(products.map(async (product: any) => ({
       ...(await this.productView(product, false)),
       producer: { username: product.owner.username ?? this.identity.slugify(product.owner.displayName), displayName: product.owner.displayName },
     })));
@@ -133,7 +205,7 @@ export class ProductsService {
 
   async getPublicDigitalProduct(idOrSlug: string) {
     const product = await this.prisma.digitalProduct.findFirst({
-      where: { OR: [{ id: idOrSlug }, { slug: idOrSlug }], status: DigitalProductStatus.PUBLISHED, owner: { isActive: true, role: 'PRODUCER' } },
+      where: { OR: [{ id: idOrSlug }, { slug: idOrSlug }], status: DigitalProductStatus.PUBLISHED, visibility: { in: [DigitalProductVisibility.PUBLIC, DigitalProductVisibility.UNLISTED] }, AND: [{ OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }] }], owner: { isActive: true, role: 'PRODUCER' } },
       include: { ...this.productInclude(), owner: { select: { username: true, displayName: true } } },
     });
     if (!product) throw new NotFoundException('Sound kit no encontrado.');
@@ -223,9 +295,19 @@ export class ProductsService {
     };
   }
 
+  async getDigitalPurchaseContract(id: string, buyerId?: string, accessToken?: string) {
+    const purchase = await this.prisma.digitalProductPurchase.findUnique({ where: { id }, include: { product: true, contract: true } });
+    if (!purchase || purchase.status !== DigitalPurchaseStatus.PAID || !purchase.contract) throw new NotFoundException('Contrato de sound kit no encontrado o aún no activo.');
+    const ownsPurchase = Boolean(buyerId && purchase.buyerId === buyerId);
+    const tokenHash = accessToken ? createHash('sha256').update(accessToken).digest('hex') : '';
+    const tokenMatches = Boolean(purchase.accessTokenHash && tokenHash && purchase.accessTokenHash.length === tokenHash.length && timingSafeEqual(Buffer.from(purchase.accessTokenHash), Buffer.from(tokenHash)));
+    if (!ownsPurchase && !tokenMatches) throw new NotFoundException('Contrato de sound kit no encontrado.');
+    return { id: purchase.contract.id, purchaseId: purchase.id, productId: purchase.productId, productTitle: purchase.product.title, status: purchase.contract.status, version: purchase.contract.version, content: purchase.contract.content, contentHash: purchase.contract.contentHash, acceptedAt: purchase.contract.acceptedAt?.toISOString() ?? null, createdAt: purchase.contract.createdAt.toISOString() };
+  }
+
   async listDigitalPurchases(buyerId: string) {
-    const purchases = await this.prisma.digitalProductPurchase.findMany({ where: { buyerId }, orderBy: { createdAt: 'desc' }, include: { product: { select: { id: true, title: true, type: true, licenseName: true } } } });
-    return purchases.map((purchase) => ({ id: purchase.id, buyerEmail: purchase.buyerEmail, priceCents: purchase.priceCents, currency: purchase.currency, status: purchase.status, createdAt: purchase.createdAt.toISOString(), product: purchase.product }));
+    const purchases = await this.prisma.digitalProductPurchase.findMany({ where: { buyerId }, orderBy: { createdAt: 'desc' }, include: { product: { select: { id: true, title: true, type: true, licenseName: true } }, contract: { select: { id: true, status: true, version: true } } } });
+    return purchases.map((purchase) => ({ id: purchase.id, buyerEmail: purchase.buyerEmail, priceCents: purchase.priceCents, currency: purchase.currency, status: purchase.status, licenseName: purchase.licenseNameSnapshot ?? purchase.product.licenseName, licenseKind: purchase.licenseKindSnapshot, contract: purchase.contract, createdAt: purchase.createdAt.toISOString(), product: purchase.product }));
   }
 
   async listServiceOrders(userId: string, asProducer: boolean) {
@@ -281,14 +363,14 @@ export class ProductsService {
     const producer = await this.prisma.user.findFirst({ where: { isActive: true, role: 'PRODUCER', OR: [{ username: normalized }, { displayName: { equals: handle, mode: 'insensitive' } }] }, select: { id: true } });
     if (!producer) throw new NotFoundException('Productor no encontrado.');
     const [products, services] = await Promise.all([
-      this.prisma.digitalProduct.findMany({ where: { ownerId: producer.id, status: DigitalProductStatus.PUBLISHED }, include: this.productInclude(), orderBy: { createdAt: 'desc' } }),
+      this.prisma.digitalProduct.findMany({ where: { ownerId: producer.id, status: DigitalProductStatus.PUBLISHED, visibility: DigitalProductVisibility.PUBLIC, OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }] }, include: this.productInclude(), orderBy: { createdAt: 'desc' } }),
       this.prisma.serviceOffering.findMany({ where: { ownerId: producer.id, status: ServiceOfferingStatus.PUBLISHED }, orderBy: { createdAt: 'desc' } }),
     ]);
     return { products: await Promise.all(products.map((product) => this.productView(product, false))), services: services.map((service) => this.serviceOfferingView(service)) };
   }
 
   private productInclude() {
-    return { coverAsset: true, previewAudioAsset: true, files: { orderBy: { sortOrder: 'asc' as const }, include: { asset: true } } };
+    return { coverAsset: true, previewAudioAsset: true, previews: { orderBy: { sortOrder: 'asc' as const }, include: { asset: true } }, licenses: { orderBy: { sortOrder: 'asc' as const } }, collaborators: { orderBy: { sortOrder: 'asc' as const }, include: { user: { select: { id: true, displayName: true, username: true } } } }, files: { orderBy: { sortOrder: 'asc' as const }, include: { asset: true } } };
   }
 
   private async productView(product: any, includeFiles: boolean) {
@@ -297,9 +379,12 @@ export class ProductsService {
     return {
       id: product.id, title: product.title, slug: product.slug, description: product.description, type: product.type, tags: product.tags,
       genre: product.genre, bpm: product.bpm, priceCents: product.priceCents, licenseName: product.licenseName, licenseTerms: product.licenseTerms,
-      clearanceNote: product.clearanceNote, status: product.status, createdAt: product.createdAt.toISOString(), updatedAt: product.updatedAt.toISOString(),
+      clearanceNote: product.clearanceNote, soundCount: product.soundCount, visibility: product.visibility, scheduledAt: product.scheduledAt?.toISOString() ?? null, status: product.status, createdAt: product.createdAt.toISOString(), updatedAt: product.updatedAt.toISOString(),
       cover: cover ? { id: cover.id, imageUrl: cover.imageUrl ?? null } : null,
       preview: preview ? { id: preview.id, audioUrl: preview.audioUrl ?? null } : null,
+      previews: await Promise.all((product.previews ?? []).map(async (item: any) => { const asset = await this.files.withUrl(item.asset); return { id: item.id, label: item.label, sortOrder: item.sortOrder, audioUrl: asset.audioUrl ?? null }; })),
+      licenses: (product.licenses ?? []).filter((license: any) => includeFiles || license.enabled).map((license: any) => ({ id: license.id, kind: license.kind, name: license.name, priceCents: license.priceCents, deliveryFormat: license.deliveryFormat, terms: license.terms, royaltyFree: license.royaltyFree, futureParticipation: license.futureParticipation, profitShareBps: license.profitShareBps, publishingShareBps: license.publishingShareBps, commercialUse: license.commercialUse, requiresCredit: license.requiresCredit, enabled: license.enabled, sortOrder: license.sortOrder })),
+      collaborators: (product.collaborators ?? []).map((collaborator: any) => ({ id: collaborator.id, name: collaborator.name, email: collaborator.email, role: collaborator.role, profitShareBps: collaborator.profitShareBps, publishingShareBps: collaborator.publishingShareBps, user: collaborator.user ?? null })),
       files: includeFiles ? await Promise.all((product.files ?? []).map(async (file: any) => ({ id: file.id, role: file.role, label: file.label, asset: await this.files.withUrl(file.asset) }))) : [],
     };
   }
@@ -315,6 +400,27 @@ export class ProductsService {
   }
 
   private normalizeTags(tags: string[]) { return [...new Set(tags.map((tag) => tag.trim().toLowerCase()).filter(Boolean))]; }
+
+  private licenseData(licenses?: CreateDigitalProductLicenseDto[], fallbackName = 'Licencia comercial estándar', fallbackPriceCents = 0, fallbackTerms?: string | null) {
+    const source = licenses?.length ? licenses : [{ kind: SoundKitLicenseKind.ROYALTY_FREE, name: fallbackName, priceCents: fallbackPriceCents, terms: fallbackTerms }];
+    source.forEach((license) => this.validateLicense(license));
+    return source.map((license, index) => ({ kind: license.kind, name: license.name.trim(), priceCents: license.priceCents, deliveryFormat: license.deliveryFormat?.trim() || 'ZIP / archivos digitales', terms: license.terms?.trim() || null, royaltyFree: license.royaltyFree ?? license.kind === SoundKitLicenseKind.ROYALTY_FREE, futureParticipation: license.futureParticipation ?? license.kind === SoundKitLicenseKind.FUTURE_PARTICIPATION, profitShareBps: license.profitShareBps ?? 0, publishingShareBps: license.publishingShareBps ?? 0, commercialUse: license.commercialUse ?? true, requiresCredit: license.requiresCredit ?? false, enabled: license.enabled ?? true, sortOrder: license.sortOrder ?? index }));
+  }
+
+  private collaboratorData(item: CreateDigitalProductCollaboratorDto, index: number) { return { name: item.name.trim(), userId: item.userId, email: item.email?.trim().toLowerCase(), role: item.role?.trim() || null, profitShareBps: item.profitShareBps ?? 0, publishingShareBps: item.publishingShareBps ?? 0, sortOrder: item.sortOrder ?? index }; }
+
+  private validateLicense(license: CreateDigitalProductLicenseDto) {
+    const future = license.kind === SoundKitLicenseKind.FUTURE_PARTICIPATION;
+    if (future && !license.futureParticipation && license.futureParticipation !== undefined) throw new BadRequestException('Una licencia de participación futura debe marcar futureParticipation.');
+    if (future && license.royaltyFree === true) throw new BadRequestException('Una licencia con participación futura no puede ser royalty-free.');
+    if (!future && ((license.profitShareBps ?? 0) > 0 || (license.publishingShareBps ?? 0) > 0 || license.futureParticipation === true)) throw new BadRequestException('La participación futura solo puede existir en ese tipo de licencia.');
+  }
+
+  private validateCollaborators(collaborators: CreateDigitalProductCollaboratorDto[]) {
+    const profit = collaborators.reduce((sum, item) => sum + (item.profitShareBps ?? 0), 0);
+    const publishing = collaborators.reduce((sum, item) => sum + (item.publishingShareBps ?? 0), 0);
+    if (profit > 10000 || publishing > 10000) throw new BadRequestException('La suma de participaciones de colaboradores no puede superar el 100%.');
+  }
 
   private async assertAsset(ownerId: string, id: string, kind?: FileAssetKind, allowedKinds?: FileAssetKind[]) {
     const asset = await this.prisma.fileAsset.findFirst({ where: { id, ownerId, status: FileAssetStatus.READY } });
