@@ -8,6 +8,7 @@ import {
   IsOptional,
   IsString,
   MaxLength,
+  Matches,
   MinLength,
 } from 'class-validator';
 
@@ -37,4 +38,9 @@ export class RegisterDto {
   @IsOptional()
   @IsBoolean()
   surpriseMe?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{9}$/, { message: 'El código debe tener exactamente 9 dígitos.' })
+  subscriptionTicketCode?: string;
 }

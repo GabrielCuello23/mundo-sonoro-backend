@@ -8,7 +8,13 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { AuthProvider, ProducerSubscriptionStatus, User, UserRole } from '@prisma/client';
+import {
+  AuthProvider,
+  ProducerPlan,
+  ProducerSubscriptionStatus,
+  User,
+  UserRole,
+} from '@prisma/client';
 import { OAuth2Client } from 'google-auth-library';
 import jwt from 'jsonwebtoken';
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -74,44 +80,80 @@ export class IdentityService {
 
     const passwordHash = await hash(dto.password, 12);
     const nextRole = requestedRole;
-    const user = await this.prisma.user.create({
-      data: {
-        email,
-        username: await this.uniqueUsername(dto.displayName, email),
-        displayName: dto.displayName.trim(),
-        role: nextRole,
-        referralCode: nextRole === UserRole.PRODUCER ? createReferralCode() : undefined,
-        musicPreferences: this.normalizeMusicPreferences(dto.musicPreferences ?? []),
-        surpriseMe: dto.surpriseMe ?? false,
-        emailVerifiedAt: null,
-        identities: {
-          create: {
-            provider: AuthProvider.PASSWORD,
-            providerAccountId: email,
-            providerEmail: email,
-            passwordHash,
+    const ticketCode = dto.subscriptionTicketCode?.trim();
+    if (ticketCode && nextRole !== UserRole.PRODUCER) {
+      throw new BadRequestException(
+        'El código de productor solo puede usarse en una cuenta de productor.',
+      );
+    }
+    const username = await this.uniqueUsername(dto.displayName, email);
+    const user = await this.prisma.$transaction(async (transaction) => {
+      const createdUser = await transaction.user.create({
+        data: {
+          email,
+          username,
+          displayName: dto.displayName.trim(),
+          role: nextRole,
+          referralCode: nextRole === UserRole.PRODUCER ? createReferralCode() : undefined,
+          musicPreferences: this.normalizeMusicPreferences(dto.musicPreferences ?? []),
+          surpriseMe: dto.surpriseMe ?? false,
+          emailVerifiedAt: null,
+          identities: {
+            create: {
+              provider: AuthProvider.PASSWORD,
+              providerAccountId: email,
+              providerEmail: email,
+              passwordHash,
+            },
           },
         },
-      },
-    });
-
-    if (user.role === UserRole.PRODUCER) {
-      const trialStartedAt = new Date();
-      const trialEndsAt = new Date(trialStartedAt.getTime() + 7 * 24 * 60 * 60 * 1000);
-      await this.prisma.producerSubscription.upsert({
-        where: { userId: user.id },
-        create: {
-          userId: user.id,
-          // Every new producer starts on the free seven-day plan.
-          status: ProducerSubscriptionStatus.TRIAL,
-          trialStartedAt,
-          trialEndsAt,
-          monthlyPriceCents: 1_500_000,
-          currency: 'ARS',
-        },
-        update: {},
       });
-    }
+
+      if (createdUser.role === UserRole.PRODUCER) {
+        const startedAt = new Date();
+        const trialEndsAt = new Date(startedAt.getTime() + 7 * 24 * 60 * 60 * 1000);
+        const freeAccessEndsAt = new Date(startedAt);
+        freeAccessEndsAt.setMonth(freeAccessEndsAt.getMonth() + 1);
+        const subscription = await transaction.producerSubscription.create({
+          data: {
+            userId: createdUser.id,
+            status: ticketCode
+              ? ProducerSubscriptionStatus.ACTIVE
+              : ProducerSubscriptionStatus.TRIAL,
+            plan: ProducerPlan.MONTHLY,
+            trialStartedAt: startedAt,
+            trialEndsAt: ticketCode ? startedAt : trialEndsAt,
+            freeAccessEndsAt: ticketCode ? freeAccessEndsAt : undefined,
+            currentPeriodStartedAt: ticketCode ? startedAt : undefined,
+            currentPeriodEndsAt: ticketCode ? freeAccessEndsAt : undefined,
+            monthlyPriceCents: 1_500_000,
+            currency: 'ARS',
+            lastPaymentStatus: ticketCode ? 'free_ticket' : undefined,
+            lastPaymentAt: ticketCode ? startedAt : undefined,
+            lastPaymentRaw: ticketCode ? { source: 'registration_ticket' } : undefined,
+          },
+        });
+
+        if (ticketCode) {
+          const ticket = await transaction.producerSubscriptionTicket.findUnique({
+            where: { code: ticketCode },
+          });
+          if (!ticket) throw new BadRequestException('El código no existe o no es válido.');
+          if (ticket.usedAt) throw new BadRequestException('Este código ya fue utilizado.');
+          const claimed = await transaction.producerSubscriptionTicket.updateMany({
+            where: { id: ticket.id, usedAt: null },
+            data: { usedAt: startedAt, usedById: createdUser.id },
+          });
+          if (claimed.count !== 1) throw new BadRequestException('Este código ya fue utilizado.');
+          await transaction.producerSubscription.update({
+            where: { id: subscription.id },
+            data: { lastPaymentRaw: { source: 'registration_ticket', ticketId: ticket.id } },
+          });
+        }
+      }
+
+      return createdUser;
+    });
 
     return this.withSession(user, 'register', context);
   }
