@@ -21,6 +21,7 @@ import { OffersModule } from './modules/offers/offers.module';
 import { PlaylistsModule } from './modules/playlists/playlists.module';
 import { RewardsModule } from './modules/rewards/rewards.module';
 import { RankingsModule } from './modules/rankings/rankings.module';
+import { ProductsModule } from './modules/products/products.module';
 import { SessionGuard } from './common/guards/session.guard';
 import { RolesGuard } from './common/guards/roles.guard';
 
@@ -50,6 +51,7 @@ import { RolesGuard } from './common/guards/roles.guard';
     PlaylistsModule,
     RewardsModule,
     RankingsModule,
+    ProductsModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: SessionGuard },

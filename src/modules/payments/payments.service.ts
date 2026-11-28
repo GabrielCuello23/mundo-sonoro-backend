@@ -9,6 +9,8 @@ import { ConfigService } from '@nestjs/config';
 import {
   BeatStatus,
   BeatLicenseType,
+  DigitalProductStatus,
+  DigitalPurchaseStatus,
   DiscountType,
   OrderStatus,
   OfferStatus,
@@ -195,6 +197,7 @@ export class PaymentsService {
       });
       if (!buyer?.isActive) throw new BadRequestException('La cuenta compradora no está activa.');
     }
+    if (dto.digitalProductId) return this.createDigitalProductPayment(dto, buyerId);
     let acceptedOffer: Prisma.OfferGetPayload<{
       include: {
         beat: {
@@ -498,6 +501,57 @@ export class PaymentsService {
     }
   }
 
+  private async createDigitalProductPayment(dto: CreateMercadoPagoPaymentDto, buyerId?: string) {
+    const product = await this.prisma.digitalProduct.findFirst({
+      where: { id: dto.digitalProductId, status: DigitalProductStatus.PUBLISHED, owner: { isActive: true, role: UserRole.PRODUCER } },
+      include: { owner: { select: { id: true } } },
+    });
+    if (!product) throw new BadRequestException('El sound kit no está disponible.');
+    const sellerAccessToken = await this.mercadoPagoAccessToken(product.owner.id);
+    const externalReference = `digital_${randomUUID()}`;
+    const purchaseAccessToken = buyerId ? null : randomBytes(32).toString('base64url');
+    const purchase = await this.prisma.digitalProductPurchase.create({
+      data: {
+        productId: product.id,
+        buyerId: buyerId ?? undefined,
+        buyerEmail: dto.buyerEmail.trim().toLowerCase(),
+        currency: this.config.get<string>('mercadopago.currencyId') ?? 'ARS',
+        priceCents: product.priceCents,
+        accessTokenHash: purchaseAccessToken ? this.hashPurchaseAccessToken(purchaseAccessToken) : undefined,
+      },
+    });
+    const feePercent = Math.max(0, Math.min(100, this.config.get<number>('mercadopago.marketplaceFeePercent') ?? 10));
+    const marketplaceFeeCents = Math.round((product.priceCents * feePercent) / 100);
+    try {
+      const response = await this.mercadoPagoPayment(sellerAccessToken).create({
+        body: {
+          transaction_amount: product.priceCents / 100,
+          description: `Mundo Sonoro · ${product.title}`,
+          token: dto.token,
+          installments: dto.installments,
+          payment_method_id: dto.paymentMethodId,
+          ...(dto.issuerId ? { issuer_id: dto.issuerId } : {}),
+          payer: { email: dto.buyerEmail.trim().toLowerCase() },
+          application_fee: marketplaceFeeCents / 100,
+          external_reference: externalReference,
+          ...(this.config.get<string>('mercadopago.webhookUrl') ? { notification_url: this.config.get<string>('mercadopago.webhookUrl') } : {}),
+          metadata: { digitalProductPurchaseId: purchase.id, digitalProductId: product.id },
+        },
+        requestOptions: { idempotencyKey: externalReference },
+      });
+      const paymentStatus = this.mapPaymentStatus(response.status);
+      await this.prisma.digitalProductPurchase.update({
+        where: { id: purchase.id },
+        data: { providerPaymentId: response.id?.toString(), status: paymentStatus === PaymentStatus.APPROVED ? DigitalPurchaseStatus.PAID : DigitalPurchaseStatus.PENDING },
+      });
+      return { digitalProductPurchaseId: purchase.id, paymentId: response.id?.toString() ?? null, status: response.status ?? 'pending', statusDetail: response.status_detail ?? null, totalCents: product.priceCents, ...(purchaseAccessToken ? { purchaseAccessToken } : {}) };
+    } catch (error) {
+      await this.prisma.digitalProductPurchase.update({ where: { id: purchase.id }, data: { status: DigitalPurchaseStatus.CANCELLED } });
+      if (error instanceof BadRequestException) throw error;
+      throw new BadRequestException('Mercado Pago no pudo procesar la compra del sound kit.');
+    }
+  }
+
   async quoteMercadoPagoPayment(dto: QuotePaymentDto) {
     const hasCart = Boolean(dto.items?.length);
     const selectionCount = [Boolean(dto.beatId), Boolean(dto.bundleId), hasCart].filter(Boolean).length;
@@ -796,6 +850,25 @@ export class PaymentsService {
     if (!rawId || (eventType && eventType !== 'payment' && eventType !== 'order'))
       return { received: true };
     if (eventType === 'order') return this.processMercadoPagoOrderWebhook(String(rawId));
+
+    const digitalPurchase = await this.prisma.digitalProductPurchase.findFirst({
+      where: { providerPaymentId: String(rawId) },
+      include: { product: { select: { ownerId: true } } },
+    });
+    if (digitalPurchase) {
+      const sellerAccessToken = await this.mercadoPagoAccessToken(digitalPurchase.product.ownerId);
+      const response = await this.mercadoPagoPayment(sellerAccessToken).get({ id: String(rawId) });
+      const paymentStatus = this.mapPaymentStatus(response.status);
+      const purchaseStatus = paymentStatus === PaymentStatus.APPROVED
+        ? DigitalPurchaseStatus.PAID
+        : paymentStatus === PaymentStatus.REFUNDED || paymentStatus === PaymentStatus.CHARGED_BACK
+          ? DigitalPurchaseStatus.REFUNDED
+          : paymentStatus === PaymentStatus.REJECTED || paymentStatus === PaymentStatus.CANCELLED
+            ? DigitalPurchaseStatus.CANCELLED
+            : DigitalPurchaseStatus.PENDING;
+      await this.prisma.digitalProductPurchase.update({ where: { id: digitalPurchase.id }, data: { status: purchaseStatus } });
+      return { received: true };
+    }
 
     const localPayment = await this.prisma.payment.findFirst({
       where: { provider: PaymentProvider.MERCADO_PAGO, providerPaymentId: String(rawId) },

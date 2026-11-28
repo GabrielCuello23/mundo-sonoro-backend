@@ -12,6 +12,10 @@ export class CartPaymentItemDto {
 export class CreateMercadoPagoPaymentDto {
   @IsOptional()
   @IsUUID()
+  digitalProductId?: string;
+
+  @IsOptional()
+  @IsUUID()
   offerId?: string;
 
   @IsOptional()
