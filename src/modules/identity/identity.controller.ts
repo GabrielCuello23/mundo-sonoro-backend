@@ -8,7 +8,7 @@ import { EmailVerificationDto } from './dto/email-verification.dto';
 import type { AuthenticatedRequest } from '../../common/guards/session.guard';
 import { PasswordLoginDto } from './dto/password-login.dto';
 import { RegisterDto } from './dto/register.dto';
-import { IdentityService } from './identity.service';
+import { IdentityService, type SessionContext } from './identity.service';
 
 @ApiTags('identity')
 @Controller('auth')
@@ -20,8 +20,12 @@ export class IdentityController {
 
   @Public()
   @Post('register')
-  async register(@Body() dto: RegisterDto, @Res({ passthrough: true }) response: Response) {
-    const result = await this.identity.register(dto);
+  async register(
+    @Body() dto: RegisterDto,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const result = await this.identity.register(dto, this.sessionContext(request));
     this.setSessionCookie(response, result.token);
     return { user: result.user };
   }
@@ -31,9 +35,10 @@ export class IdentityController {
   @HttpCode(HttpStatus.OK)
   async loginWithPassword(
     @Body() dto: PasswordLoginDto,
+    @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
-    const result = await this.identity.loginWithPassword(dto);
+    const result = await this.identity.loginWithPassword(dto, this.sessionContext(request));
     this.setSessionCookie(response, result.token);
     return { user: result.user };
   }
@@ -41,8 +46,8 @@ export class IdentityController {
   @Public()
   @Post('login/code/request')
   @HttpCode(HttpStatus.OK)
-  requestLoginCode(@Body() dto: EmailCodeRequestDto) {
-    return this.identity.requestLoginCode(dto);
+  requestLoginCode(@Body() dto: EmailCodeRequestDto, @Req() request: Request) {
+    return this.identity.requestLoginCode(dto, this.sessionContext(request).ipAddress);
   }
 
   @Public()
@@ -50,9 +55,10 @@ export class IdentityController {
   @HttpCode(HttpStatus.OK)
   async verifyLoginCode(
     @Body() dto: EmailCodeVerifyDto,
+    @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
-    const result = await this.identity.verifyLoginCode(dto);
+    const result = await this.identity.verifyLoginCode(dto, this.sessionContext(request));
     this.setSessionCookie(response, result.token);
     return { user: result.user };
   }
@@ -70,7 +76,11 @@ export class IdentityController {
     @Body() dto: EmailVerificationDto,
     @Res({ passthrough: true }) response: Response,
   ) {
-    const result = await this.identity.verifyEmailVerification(request.user!.id, dto);
+    const result = await this.identity.verifyEmailVerification(
+      request.user!.id,
+      dto,
+      this.sessionContext(request),
+    );
     this.setSessionCookie(response, result.token);
     return { user: result.user };
   }
@@ -83,13 +93,17 @@ export class IdentityController {
 
   @Public()
   @Get('google/callback')
-  async googleCallback(@Query('code') code: string | undefined, @Res() response: Response) {
+  async googleCallback(
+    @Query('code') code: string | undefined,
+    @Req() request: Request,
+    @Res() response: Response,
+  ) {
     if (!code)
       return response.redirect(
         `${this.config.getOrThrow<string>('auth.successRedirect')}?auth_error=google_code_missing`,
       );
     try {
-      const result = await this.identity.loginWithGoogle(code);
+      const result = await this.identity.loginWithGoogle(code, this.sessionContext(request));
       this.setSessionCookie(response, result.token);
       return response.redirect(this.config.getOrThrow<string>('auth.successRedirect'));
     } catch {
@@ -107,10 +121,26 @@ export class IdentityController {
 
   @Post('logout')
   @HttpCode(HttpStatus.NO_CONTENT)
-  logout(@Res({ passthrough: true }) response: Response) {
+  async logout(@Req() request: Request, @Res({ passthrough: true }) response: Response) {
+    await this.identity.logout(request.cookies?.[this.cookieName()] ?? '');
     response.clearCookie(this.cookieName(), {
       httpOnly: true,
-      sameSite: 'lax',
+      sameSite: this.cookieSameSite(),
+      secure: this.isProduction(),
+      path: '/',
+    });
+  }
+
+  @Post('logout-all')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async logoutAll(
+    @Req() request: AuthenticatedRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    await this.identity.revokeAllSessions(request.user!.id);
+    response.clearCookie(this.cookieName(), {
+      httpOnly: true,
+      sameSite: this.cookieSameSite(),
       secure: this.isProduction(),
       path: '/',
     });
@@ -120,7 +150,7 @@ export class IdentityController {
     response.cookie(this.cookieName(), token, {
       httpOnly: true,
       secure: this.isProduction(),
-      sameSite: 'lax',
+      sameSite: this.cookieSameSite(),
       maxAge: (this.config.get<number>('auth.sessionTtlSeconds') ?? 604800) * 1000,
       path: '/',
     });
@@ -132,5 +162,17 @@ export class IdentityController {
 
   private isProduction(): boolean {
     return this.config.get<string>('app.nodeEnv') === 'production';
+  }
+
+  private cookieSameSite(): 'lax' | 'strict' | 'none' {
+    const sameSite = this.config.get<string>('auth.cookieSameSite');
+    return sameSite === 'strict' || sameSite === 'none' ? sameSite : 'lax';
+  }
+
+  private sessionContext(request: Request): SessionContext {
+    return {
+      ipAddress: request.ip,
+      userAgent: request.get('user-agent') ?? undefined,
+    };
   }
 }

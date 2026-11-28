@@ -19,7 +19,10 @@ import { FilesService } from '../files/files.service';
 import { IdentityService } from '../identity/identity.service';
 import { CreateBeatDto } from './dto/create-beat.dto';
 import { UpdateBeatDto } from './dto/update-beat.dto';
-import { SubscriptionsService } from '../subscriptions/subscriptions.service';
+import {
+  isProducerSubscriptionActive,
+  SubscriptionsService,
+} from '../subscriptions/subscriptions.service';
 import { TrackBeatEventDto } from './dto/track-beat-event.dto';
 import { AttachBeatFileDto } from './dto/attach-beat-file.dto';
 import { ListPublicCatalogDto } from './dto/list-public-catalog.dto';
@@ -233,7 +236,14 @@ export class CatalogService {
           { description: { contains: search, mode: 'insensitive' } },
           { genre: { contains: search, mode: 'insensitive' } },
           { mood: { contains: search, mode: 'insensitive' } },
-          { owner: { OR: [{ displayName: { contains: search, mode: 'insensitive' } }, { username: { contains: search, mode: 'insensitive' } }] } },
+          {
+            owner: {
+              OR: [
+                { displayName: { contains: search, mode: 'insensitive' } },
+                { username: { contains: search, mode: 'insensitive' } },
+              ],
+            },
+          },
         ],
       });
     }
@@ -241,31 +251,41 @@ export class CatalogService {
     if (query.mood) conditions.push({ mood: query.mood });
     if (query.musicalKey) conditions.push({ musicalKey: query.musicalKey });
     if (query.minBpm || query.maxBpm) {
-      conditions.push({ bpm: { ...(query.minBpm ? { gte: query.minBpm } : {}), ...(query.maxBpm ? { lte: query.maxBpm } : {}) } });
+      conditions.push({
+        bpm: {
+          ...(query.minBpm ? { gte: query.minBpm } : {}),
+          ...(query.maxBpm ? { lte: query.maxBpm } : {}),
+        },
+      });
     }
     if (query.maxPriceCents !== undefined) {
-      conditions.push({ licenses: { some: { enabled: true, priceCents: { lte: query.maxPriceCents } } } });
+      conditions.push({
+        licenses: { some: { enabled: true, priceCents: { lte: query.maxPriceCents } } },
+      });
     }
     const where: Prisma.BeatWhereInput = { AND: conditions };
-    const orderBy = query.sort === 'oldest'
-      ? { createdAt: 'asc' as const }
-      : query.sort === 'popular'
-        ? { likes: { _count: 'desc' as const } }
-        : { createdAt: 'desc' as const };
+    const orderBy =
+      query.sort === 'oldest'
+        ? { createdAt: 'asc' as const }
+        : query.sort === 'popular'
+          ? { likes: { _count: 'desc' as const } }
+          : { createdAt: 'desc' as const };
     const [total, beats] = await Promise.all([
       this.prisma.beat.count({ where }),
       this.prisma.beat.findMany({
-      where,
-      skip: (page - 1) * pageSize,
-      take: pageSize,
-      orderBy,
-      include: {
-        owner: { select: { username: true, displayName: true, avatarAsset: true, emailVerifiedAt: true } },
-        licenses: { where: { enabled: true }, orderBy: { sortOrder: 'asc' } },
-        audioAsset: true,
-        coverAsset: true,
-        _count: { select: { likes: true } },
-      },
+        where,
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+        orderBy,
+        include: {
+          owner: {
+            select: { username: true, displayName: true, avatarAsset: true, emailVerifiedAt: true },
+          },
+          licenses: { where: { enabled: true }, orderBy: { sortOrder: 'asc' } },
+          audioAsset: true,
+          coverAsset: true,
+          _count: { select: { likes: true } },
+        },
       }),
     ]);
 
@@ -306,6 +326,17 @@ export class CatalogService {
       avatarUrl: string | null;
       paymentMethods: { mercadopago: boolean; paypal: boolean };
     };
+    landing: {
+      enabled: boolean;
+      heroTitle: string | null;
+      heroSubtitle: string | null;
+      logoUrl: string | null;
+      coverUrl: string | null;
+      primaryColor: string;
+      secondaryColor: string;
+      seoTitle: string | null;
+      seoDescription: string | null;
+    } | null;
     beats: BeatView[];
     bundles: Array<{
       id: string;
@@ -331,6 +362,28 @@ export class CatalogService {
         paypalEmail: true,
         avatarAsset: true,
         mercadopagoConnection: { select: { id: true } },
+        producerLanding: {
+          select: {
+            enabled: true,
+            heroTitle: true,
+            heroSubtitle: true,
+            logoUrl: true,
+            coverUrl: true,
+            primaryColor: true,
+            secondaryColor: true,
+            seoTitle: true,
+            seoDescription: true,
+          },
+        },
+        producerSubscription: {
+          select: {
+            plan: true,
+            status: true,
+            trialEndsAt: true,
+            freeAccessEndsAt: true,
+            currentPeriodEndsAt: true,
+          },
+        },
       },
     });
 
@@ -349,6 +402,28 @@ export class CatalogService {
           paypalEmail: true,
           avatarAsset: true,
           mercadopagoConnection: { select: { id: true } },
+          producerLanding: {
+            select: {
+              enabled: true,
+              heroTitle: true,
+              heroSubtitle: true,
+              logoUrl: true,
+              coverUrl: true,
+              primaryColor: true,
+              secondaryColor: true,
+              seoTitle: true,
+              seoDescription: true,
+            },
+          },
+          producerSubscription: {
+            select: {
+              plan: true,
+              status: true,
+              trialEndsAt: true,
+              freeAccessEndsAt: true,
+              currentPeriodEndsAt: true,
+            },
+          },
         },
       });
       producer =
@@ -386,7 +461,12 @@ export class CatalogService {
         items: { every: { beat: { status: BeatStatus.PUBLISHED } } },
       },
       orderBy: { createdAt: 'desc' },
-      include: { items: { orderBy: { sortOrder: 'asc' }, include: { beat: { select: { id: true, title: true } } } } },
+      include: {
+        items: {
+          orderBy: { sortOrder: 'asc' },
+          include: { beat: { select: { id: true, title: true } } },
+        },
+      },
     });
     return {
       producer: {
@@ -404,6 +484,7 @@ export class CatalogService {
           paypal: Boolean(producer.paypalEmail),
         },
       },
+      landing: this.publicLanding(producer),
       beats: await Promise.all(beats.map((beat) => this.toView(beat))),
       bundles: bundles.map((bundle) => ({
         id: bundle.id,
@@ -414,6 +495,36 @@ export class CatalogService {
         items: bundle.items.map((item) => ({ beatId: item.beat.id, title: item.beat.title })),
       })),
     };
+  }
+
+  private publicLanding(producer: {
+    producerLanding: {
+      enabled: boolean;
+      heroTitle: string | null;
+      heroSubtitle: string | null;
+      logoUrl: string | null;
+      coverUrl: string | null;
+      primaryColor: string;
+      secondaryColor: string;
+      seoTitle: string | null;
+      seoDescription: string | null;
+    } | null;
+    producerSubscription: {
+      plan: 'MONTHLY' | 'PRO';
+      status: 'TRIAL' | 'ACTIVE' | 'EXPIRED' | 'PAST_DUE' | 'CANCELLED';
+      trialEndsAt: Date;
+      freeAccessEndsAt: Date | null;
+      currentPeriodEndsAt: Date | null;
+    } | null;
+  }) {
+    if (
+      !producer.producerLanding ||
+      !producer.producerLanding.enabled ||
+      producer.producerSubscription?.plan !== 'PRO' ||
+      !isProducerSubscriptionActive(producer.producerSubscription)
+    )
+      return null;
+    return producer.producerLanding;
   }
 
   async toggleLike(beatId: string, visitorId?: string, userId?: string) {
@@ -432,11 +543,16 @@ export class CatalogService {
     const existing = userId
       ? await this.prisma.beatLike.findUnique({ where: { beatId_userId: { beatId, userId } } })
       : visitorId
-        ? await this.prisma.beatLike.findUnique({ where: { beatId_visitorId: { beatId, visitorId } } })
+        ? await this.prisma.beatLike.findUnique({
+            where: { beatId_visitorId: { beatId, visitorId } },
+          })
         : null;
     const liked = existing
       ? (await this.prisma.beatLike.delete({ where: { id: existing.id } }), false)
-      : (await this.prisma.beatLike.create({ data: { beatId, visitorId: visitorId ?? null, userId: userId ?? null } }), true);
+      : (await this.prisma.beatLike.create({
+          data: { beatId, visitorId: visitorId ?? null, userId: userId ?? null },
+        }),
+        true);
     if (liked) {
       await this.prisma.notification.create({
         data: {
@@ -459,10 +575,13 @@ export class CatalogService {
       select: { id: true, displayName: true },
     });
     if (!producer) throw new NotFoundException('Productor no encontrado.');
-    const existing = await this.prisma.producerFavorite.findUnique({ where: { userId_producerId: { userId, producerId: producer.id } } });
+    const existing = await this.prisma.producerFavorite.findUnique({
+      where: { userId_producerId: { userId, producerId: producer.id } },
+    });
     const favorited = existing
       ? (await this.prisma.producerFavorite.delete({ where: { id: existing.id } }), false)
-      : (await this.prisma.producerFavorite.create({ data: { userId, producerId: producer.id } }), true);
+      : (await this.prisma.producerFavorite.create({ data: { userId, producerId: producer.id } }),
+        true);
     return { producerId: producer.id, favorited, displayName: producer.displayName };
   }
 
@@ -503,7 +622,10 @@ export class CatalogService {
   }
 
   async attachFile(ownerId: string, beatId: string, dto: AttachBeatFileDto) {
-    const beat = await this.prisma.beat.findFirst({ where: { id: beatId, ownerId }, select: { id: true } });
+    const beat = await this.prisma.beat.findFirst({
+      where: { id: beatId, ownerId },
+      select: { id: true },
+    });
     if (!beat) throw new NotFoundException('Beat no encontrado.');
     const asset = await this.prisma.fileAsset.findFirst({
       where: { id: dto.assetId, ownerId, status: FileAssetStatus.READY },
@@ -522,26 +644,37 @@ export class CatalogService {
     return this.prisma.beatFile.upsert({
       where: { beatId_assetId: { beatId, assetId: dto.assetId } },
       update: { role: dto.role, label: dto.label?.trim() || null, sortOrder: dto.sortOrder ?? 0 },
-      create: { beatId, assetId: dto.assetId, role: dto.role, label: dto.label?.trim() || null, sortOrder: dto.sortOrder ?? 0 },
+      create: {
+        beatId,
+        assetId: dto.assetId,
+        role: dto.role,
+        label: dto.label?.trim() || null,
+        sortOrder: dto.sortOrder ?? 0,
+      },
       include: { asset: true },
     });
   }
 
   async listFiles(ownerId: string, beatId: string) {
-    const beat = await this.prisma.beat.findFirst({ where: { id: beatId, ownerId }, select: { id: true } });
+    const beat = await this.prisma.beat.findFirst({
+      where: { id: beatId, ownerId },
+      select: { id: true },
+    });
     if (!beat) throw new NotFoundException('Beat no encontrado.');
     const files = await this.prisma.beatFile.findMany({
       where: { beatId },
       orderBy: [{ role: 'asc' }, { sortOrder: 'asc' }],
       include: { asset: true },
     });
-    return Promise.all(files.map(async (file) => ({
-      id: file.id,
-      role: file.role,
-      label: file.label,
-      sortOrder: file.sortOrder,
-      asset: await this.files.withUrl(file.asset),
-    })));
+    return Promise.all(
+      files.map(async (file) => ({
+        id: file.id,
+        role: file.role,
+        label: file.label,
+        sortOrder: file.sortOrder,
+        asset: await this.files.withUrl(file.asset),
+      })),
+    );
   }
 
   async requestFreeDownload(beatId: string, name: string, email: string) {

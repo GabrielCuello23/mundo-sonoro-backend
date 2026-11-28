@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { FileAssetStatus, Prisma } from '@prisma/client';
 import { randomBytes } from 'node:crypto';
@@ -18,13 +19,18 @@ const beatInclude = {
 
 @Injectable()
 export class PlaylistsService {
-  constructor(private readonly prisma: PrismaService, private readonly files: FilesService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly files: FilesService,
+  ) {}
 
   async listMine(ownerId: string) {
     const playlists = await this.prisma.playlist.findMany({
       where: { ownerId },
       orderBy: { updatedAt: 'desc' },
-      include: { items: { orderBy: { sortOrder: 'asc' }, include: { beat: { include: beatInclude } } } },
+      include: {
+        items: { orderBy: { sortOrder: 'asc' }, include: { beat: { include: beatInclude } } },
+      },
     });
     return Promise.all(playlists.map((playlist) => this.toPlaylistView(playlist)));
   }
@@ -53,7 +59,9 @@ export class PlaylistsService {
         ...(dto.description !== undefined ? { description: dto.description?.trim() || null } : {}),
         ...(dto.isPublic !== undefined ? { isPublic: dto.isPublic } : {}),
       },
-      include: { items: { orderBy: { sortOrder: 'asc' }, include: { beat: { include: beatInclude } } } },
+      include: {
+        items: { orderBy: { sortOrder: 'asc' }, include: { beat: { include: beatInclude } } },
+      },
     });
     return this.toPlaylistView(playlist);
   }
@@ -97,14 +105,20 @@ export class PlaylistsService {
 
   async reorder(ownerId: string, playlistId: string, dto: ReorderPlaylistDto) {
     await this.assertOwner(ownerId, playlistId);
-    const current = await this.prisma.playlistItem.findMany({ where: { playlistId }, select: { beatId: true } });
+    const current = await this.prisma.playlistItem.findMany({
+      where: { playlistId },
+      select: { beatId: true },
+    });
     const currentIds = new Set(current.map((item) => item.beatId));
     if (currentIds.size !== dto.beatIds.length || dto.beatIds.some((id) => !currentIds.has(id))) {
       throw new BadRequestException('La playlist debe contener exactamente los beats actuales.');
     }
     await this.prisma.$transaction(
       dto.beatIds.map((beatId, index) =>
-        this.prisma.playlistItem.update({ where: { playlistId_beatId: { playlistId, beatId } }, data: { sortOrder: index } }),
+        this.prisma.playlistItem.update({
+          where: { playlistId_beatId: { playlistId, beatId } },
+          data: { sortOrder: index },
+        }),
       ),
     );
     return this.getMine(ownerId, playlistId);
@@ -113,14 +127,24 @@ export class PlaylistsService {
   async getMine(ownerId: string, id: string) {
     const playlist = await this.prisma.playlist.findFirst({
       where: { id, ownerId },
-      include: { items: { orderBy: { sortOrder: 'asc' }, include: { beat: { include: beatInclude } } } },
+      include: {
+        items: { orderBy: { sortOrder: 'asc' }, include: { beat: { include: beatInclude } } },
+      },
     });
     if (!playlist) throw new NotFoundException('Playlist no encontrada.');
     return this.toPlaylistView(playlist);
   }
 
-  async recommendations(ownerId: string, genre?: string, sort: 'popular' | 'recent' = 'popular', surprise = false) {
-    const user = await this.prisma.user.findUnique({ where: { id: ownerId }, select: { musicPreferences: true, surpriseMe: true } });
+  async recommendations(
+    ownerId: string,
+    genre?: string,
+    sort: 'popular' | 'recent' = 'popular',
+    surprise = false,
+  ) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: ownerId },
+      select: { musicPreferences: true, surpriseMe: true },
+    });
     if (!user) throw new NotFoundException('Usuario no encontrado.');
     const preferences = surprise || user.surpriseMe ? [] : user.musicPreferences;
     const conditions: Prisma.BeatWhereInput[] = [
@@ -128,7 +152,8 @@ export class PlaylistsService {
       { OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }] },
       { owner: { isActive: true, role: 'PRODUCER' } },
     ];
-    if (genre && genre !== 'Todos') conditions.push({ genre: { contains: genre, mode: 'insensitive' } });
+    if (genre && genre !== 'Todos')
+      conditions.push({ genre: { contains: genre, mode: 'insensitive' } });
     if (preferences.length > 0) {
       conditions.push({
         OR: preferences.flatMap((preference) => [
@@ -144,7 +169,8 @@ export class PlaylistsService {
       orderBy: sort === 'recent' ? { createdAt: 'desc' } : { likes: { _count: 'desc' } },
       include: beatInclude,
     });
-    const selected = surprise || user.surpriseMe ? [...beats].sort(() => Math.random() - 0.5).slice(0, 30) : beats;
+    const selected =
+      surprise || user.surpriseMe ? [...beats].sort(() => Math.random() - 0.5).slice(0, 30) : beats;
     return {
       preferences: user.musicPreferences,
       surpriseMe: user.surpriseMe,
@@ -160,7 +186,12 @@ export class PlaylistsService {
         owner: { select: { username: true, displayName: true } },
         items: {
           orderBy: { sortOrder: 'asc' },
-          where: { beat: { status: 'PUBLISHED', OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }] } },
+          where: {
+            beat: {
+              status: 'PUBLISHED',
+              OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
+            },
+          },
           include: { beat: { include: beatInclude } },
         },
       },
@@ -172,16 +203,21 @@ export class PlaylistsService {
       description: playlist.description,
       slug: playlist.slug,
       owner: playlist.owner,
-      items: await Promise.all(playlist.items.map(async (item) => ({
-        id: item.id,
-        sortOrder: item.sortOrder,
-        beat: await this.toBeatView(item.beat),
-      }))),
+      items: await Promise.all(
+        playlist.items.map(async (item) => ({
+          id: item.id,
+          sortOrder: item.sortOrder,
+          beat: await this.toBeatView(item.beat),
+        })),
+      ),
     };
   }
 
   private async assertOwner(ownerId: string, id: string) {
-    const playlist = await this.prisma.playlist.findFirst({ where: { id, ownerId }, select: { id: true } });
+    const playlist = await this.prisma.playlist.findFirst({
+      where: { id, ownerId },
+      select: { id: true },
+    });
     if (!playlist) throw new NotFoundException('Playlist no encontrada.');
   }
 
@@ -194,17 +230,25 @@ export class PlaylistsService {
       isPublic: playlist.isPublic,
       createdAt: playlist.createdAt,
       updatedAt: playlist.updatedAt,
-      items: await Promise.all((playlist.items ?? []).map(async (item: any) => ({
-        id: item.id,
-        sortOrder: item.sortOrder,
-        beat: await this.toBeatView(item.beat),
-      }))),
+      items: await Promise.all(
+        (playlist.items ?? []).map(async (item: any) => ({
+          id: item.id,
+          sortOrder: item.sortOrder,
+          beat: await this.toBeatView(item.beat),
+        })),
+      ),
     };
   }
 
   private async toBeatView(beat: any) {
-    const audio = beat.audioAsset?.status === FileAssetStatus.READY ? await this.files.withUrl(beat.audioAsset) : null;
-    const cover = beat.coverAsset?.status === FileAssetStatus.READY ? await this.files.withUrl(beat.coverAsset) : null;
+    const audio =
+      beat.audioAsset?.status === FileAssetStatus.READY
+        ? await this.files.withUrl(beat.audioAsset)
+        : null;
+    const cover =
+      beat.coverAsset?.status === FileAssetStatus.READY
+        ? await this.files.withUrl(beat.coverAsset)
+        : null;
     return {
       id: beat.id,
       title: beat.title,
@@ -221,8 +265,22 @@ export class PlaylistsService {
       freeDownloadEnabled: beat.freeDownloadEnabled,
       freeDownloadMode: beat.freeDownloadMode,
       likeCount: beat._count?.likes ?? 0,
-      audio: audio?.audioUrl ? { id: beat.audioAsset.id, originalName: beat.audioAsset.originalName, extension: beat.audioAsset.extension, sizeBytes: beat.audioAsset.sizeBytes, audioUrl: audio.audioUrl } : null,
-      cover: cover?.imageUrl ? { id: beat.coverAsset.id, originalName: beat.coverAsset.originalName, imageUrl: cover.imageUrl } : null,
+      audio: audio?.audioUrl
+        ? {
+            id: beat.audioAsset.id,
+            originalName: beat.audioAsset.originalName,
+            extension: beat.audioAsset.extension,
+            sizeBytes: beat.audioAsset.sizeBytes,
+            audioUrl: audio.audioUrl,
+          }
+        : null,
+      cover: cover?.imageUrl
+        ? {
+            id: beat.coverAsset.id,
+            originalName: beat.coverAsset.originalName,
+            imageUrl: cover.imageUrl,
+          }
+        : null,
       licenses: beat.licenses.map((license: any) => ({
         id: license.id,
         type: license.type,
@@ -240,12 +298,24 @@ export class PlaylistsService {
         sortOrder: license.sortOrder,
       })),
       producer: beat.owner
-        ? { username: beat.owner.username ?? this.slugify(beat.owner.displayName), displayName: beat.owner.displayName, avatarUrl: null }
+        ? {
+            username: beat.owner.username ?? this.slugify(beat.owner.displayName),
+            displayName: beat.owner.displayName,
+            avatarUrl: null,
+          }
         : undefined,
     };
   }
 
   private slugify(value: string) {
-    return value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 80) || 'playlist';
+    return (
+      value
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 80) || 'playlist'
+    );
   }
 }

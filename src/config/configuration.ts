@@ -8,6 +8,8 @@ export default () => ({
       .split(',')
       .map((origin) => origin.trim())
       .filter(Boolean),
+    corsStoreDomain: process.env.CORS_STORE_DOMAIN,
+    trustProxy: process.env.TRUST_PROXY === 'true',
   },
   database: {
     url: process.env.DATABASE_URL,
@@ -20,6 +22,10 @@ export default () => ({
     sessionCookieName: process.env.SESSION_COOKIE_NAME ?? 'mundo_sonoro_session',
     sessionTtlSeconds: Number(process.env.SESSION_TTL_SECONDS ?? 60 * 60 * 24 * 7),
     exposeDevCode: process.env.AUTH_EXPOSE_DEV_CODE === 'true',
+    cookieSameSite: process.env.SESSION_COOKIE_SAMESITE ?? 'lax',
+    loginMaxAttempts: Number(process.env.AUTH_LOGIN_MAX_ATTEMPTS ?? 5),
+    loginWindowSeconds: Number(process.env.AUTH_LOGIN_WINDOW_SECONDS ?? 900),
+    codeMaxAttempts: Number(process.env.AUTH_CODE_MAX_ATTEMPTS ?? 5),
     successRedirect: process.env.AUTH_SUCCESS_REDIRECT ?? 'http://localhost:5173/',
   },
   email: {
@@ -56,5 +62,6 @@ export default () => ({
     frontendCheckoutUrl:
       process.env.MERCADOPAGO_FRONTEND_CHECKOUT_URL ?? 'http://localhost:3000/subscribe',
     webhookUrl: process.env.MERCADOPAGO_WEBHOOK_URL,
+    webhookSecret: process.env.MERCADOPAGO_WEBHOOK_SECRET,
   },
 });

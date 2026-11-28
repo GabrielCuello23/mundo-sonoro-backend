@@ -20,7 +20,22 @@ const negotiationInclude = {
   buyer: { select: { id: true, displayName: true, email: true, username: true } },
   producer: { select: { id: true, displayName: true, username: true } },
   beat: { select: { id: true, title: true, ownerId: true } },
-  license: { select: { id: true, type: true, name: true, priceCents: true, deliveryFormat: true, maxStreams: true, maxDownloads: true, maxVideos: true, commercialUse: true, exclusive: true, terms: true, requiresCredit: true } },
+  license: {
+    select: {
+      id: true,
+      type: true,
+      name: true,
+      priceCents: true,
+      deliveryFormat: true,
+      maxStreams: true,
+      maxDownloads: true,
+      maxVideos: true,
+      commercialUse: true,
+      exclusive: true,
+      terms: true,
+      requiresCredit: true,
+    },
+  },
   messages: {
     orderBy: { createdAt: 'asc' },
     include: { sender: { select: { id: true, displayName: true, role: true } } },
@@ -34,7 +49,9 @@ export class OffersService {
 
   async createOffer(buyerId: string, dto: CreateOfferDto) {
     const now = new Date();
-    const expiresAt = dto.expiresAt ? new Date(dto.expiresAt) : new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+    const expiresAt = dto.expiresAt
+      ? new Date(dto.expiresAt)
+      : new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
     if (expiresAt <= now || expiresAt > new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000))
       throw new BadRequestException('La oferta debe vencer entre hoy y los próximos 30 días.');
     const selection = await this.prisma.beatLicense.findFirst({
@@ -74,26 +91,42 @@ export class OffersService {
       },
       include: negotiationInclude,
     });
-    await this.notify(selection.beat.ownerId, 'OFFER_RECEIVED', 'Recibiste una nueva oferta', `Alguien ofertó por "${selection.beat.title}".`, offer.id);
+    await this.notify(
+      selection.beat.ownerId,
+      'OFFER_RECEIVED',
+      'Recibiste una nueva oferta',
+      `Alguien ofertó por "${selection.beat.title}".`,
+      offer.id,
+    );
     return this.serializeNegotiation(offer, buyerId);
   }
 
   async listNegotiations(userId: string, role: UserRole) {
     await this.expireOffers();
     const where = role === UserRole.PRODUCER ? { producerId: userId } : { buyerId: userId };
-    const offers = await this.prisma.offer.findMany({ where, orderBy: { updatedAt: 'desc' }, include: negotiationInclude });
+    const offers = await this.prisma.offer.findMany({
+      where,
+      orderBy: { updatedAt: 'desc' },
+      include: negotiationInclude,
+    });
     return offers.map((offer) => this.serializeNegotiation(offer, userId));
   }
 
   async getNegotiation(userId: string, id: string) {
     await this.expireOffers();
-    const offer = await this.prisma.offer.findFirst({ where: { id, OR: [{ buyerId: userId }, { producerId: userId }] }, include: negotiationInclude });
+    const offer = await this.prisma.offer.findFirst({
+      where: { id, OR: [{ buyerId: userId }, { producerId: userId }] },
+      include: negotiationInclude,
+    });
     if (!offer) throw new NotFoundException('Oferta no encontrada.');
     return this.serializeNegotiation(offer, userId);
   }
 
   async respondToOffer(userId: string, id: string, dto: RespondOfferDto) {
-    const offer = await this.prisma.offer.findFirst({ where: { id, OR: [{ buyerId: userId }, { producerId: userId }] }, include: negotiationInclude });
+    const offer = await this.prisma.offer.findFirst({
+      where: { id, OR: [{ buyerId: userId }, { producerId: userId }] },
+      include: negotiationInclude,
+    });
     if (!offer) throw new NotFoundException('Oferta no encontrada.');
     if (offer.expiresAt && offer.expiresAt <= new Date()) {
       await this.prisma.offer.update({ where: { id }, data: { status: OfferStatus.EXPIRED } });
@@ -102,17 +135,28 @@ export class OffersService {
     if (offer.status !== OfferStatus.PENDING && offer.status !== OfferStatus.COUNTERED)
       throw new BadRequestException('La oferta ya no admite respuestas.');
     const isProducer = offer.producerId === userId;
-    if (dto.action === OfferResponseAction.ACCEPT && !isProducer && offer.status !== OfferStatus.COUNTERED)
+    if (
+      dto.action === OfferResponseAction.ACCEPT &&
+      !isProducer &&
+      offer.status !== OfferStatus.COUNTERED
+    )
       throw new BadRequestException('Solo podés aceptar una contraoferta del productor.');
     if (dto.action === OfferResponseAction.COUNTER && dto.amountCents === undefined)
       throw new BadRequestException('La contraoferta necesita un precio.');
-    const nextStatus = dto.action === OfferResponseAction.ACCEPT
-      ? OfferStatus.ACCEPTED
-      : dto.action === OfferResponseAction.REJECT
-        ? OfferStatus.REJECTED
-        : OfferStatus.COUNTERED;
+    const nextStatus =
+      dto.action === OfferResponseAction.ACCEPT
+        ? OfferStatus.ACCEPTED
+        : dto.action === OfferResponseAction.REJECT
+          ? OfferStatus.REJECTED
+          : OfferStatus.COUNTERED;
     const amountCents = dto.amountCents ?? offer.amountCents;
-    const message = dto.message?.trim() || (dto.action === OfferResponseAction.ACCEPT ? 'Oferta aceptada.' : dto.action === OfferResponseAction.REJECT ? 'Oferta rechazada.' : 'Contraoferta enviada.');
+    const message =
+      dto.message?.trim() ||
+      (dto.action === OfferResponseAction.ACCEPT
+        ? 'Oferta aceptada.'
+        : dto.action === OfferResponseAction.REJECT
+          ? 'Oferta rechazada.'
+          : 'Contraoferta enviada.');
     const updated = await this.prisma.offer.update({
       where: { id },
       data: {
@@ -124,33 +168,77 @@ export class OffersService {
       include: negotiationInclude,
     });
     const recipientId = isProducer ? offer.buyerId : offer.producerId;
-    const notificationType = nextStatus === OfferStatus.ACCEPTED ? 'OFFER_ACCEPTED' : nextStatus === OfferStatus.REJECTED ? 'OFFER_REJECTED' : 'OFFER_COUNTERED';
-    const notificationTitle = nextStatus === OfferStatus.ACCEPTED ? 'Oferta aceptada' : nextStatus === OfferStatus.REJECTED ? 'Oferta rechazada' : 'Recibiste una contraoferta';
-    await this.notify(recipientId, notificationType, notificationTitle, `Hay una actualización en la oferta por "${offer.beat.title}".`, offer.id);
+    const notificationType =
+      nextStatus === OfferStatus.ACCEPTED
+        ? 'OFFER_ACCEPTED'
+        : nextStatus === OfferStatus.REJECTED
+          ? 'OFFER_REJECTED'
+          : 'OFFER_COUNTERED';
+    const notificationTitle =
+      nextStatus === OfferStatus.ACCEPTED
+        ? 'Oferta aceptada'
+        : nextStatus === OfferStatus.REJECTED
+          ? 'Oferta rechazada'
+          : 'Recibiste una contraoferta';
+    await this.notify(
+      recipientId,
+      notificationType,
+      notificationTitle,
+      `Hay una actualización en la oferta por "${offer.beat.title}".`,
+      offer.id,
+    );
     return this.serializeNegotiation(updated, userId);
   }
 
   async addOfferMessage(userId: string, id: string, dto: CreateOfferMessageDto) {
-    const offer = await this.prisma.offer.findFirst({ where: { id, OR: [{ buyerId: userId }, { producerId: userId }] }, include: { beat: { select: { title: true } } } });
+    const offer = await this.prisma.offer.findFirst({
+      where: { id, OR: [{ buyerId: userId }, { producerId: userId }] },
+      include: { beat: { select: { title: true } } },
+    });
     if (!offer) throw new NotFoundException('Oferta no encontrada.');
     if (offer.status !== OfferStatus.PENDING && offer.status !== OfferStatus.COUNTERED)
       throw new BadRequestException('La conversación está cerrada.');
-    if (offer.expiresAt && offer.expiresAt <= new Date()) throw new BadRequestException('La oferta ya venció.');
-    await this.prisma.offerMessage.create({ data: { offerId: id, senderId: userId, message: dto.message.trim() } });
+    if (offer.expiresAt && offer.expiresAt <= new Date())
+      throw new BadRequestException('La oferta ya venció.');
+    await this.prisma.offerMessage.create({
+      data: { offerId: id, senderId: userId, message: dto.message.trim() },
+    });
     const recipientId = offer.buyerId === userId ? offer.producerId : offer.buyerId;
-    await this.notify(recipientId, 'OFFER_MESSAGE', 'Nuevo mensaje en una oferta', `Hay un nuevo mensaje sobre "${offer.beat.title}".`, id);
+    await this.notify(
+      recipientId,
+      'OFFER_MESSAGE',
+      'Nuevo mensaje en una oferta',
+      `Hay un nuevo mensaje sobre "${offer.beat.title}".`,
+      id,
+    );
     return this.getNegotiation(userId, id);
   }
 
   private async expireOffers() {
-    await this.prisma.offer.updateMany({ where: { status: { in: [OfferStatus.PENDING, OfferStatus.COUNTERED] }, expiresAt: { lt: new Date() } }, data: { status: OfferStatus.EXPIRED } });
+    await this.prisma.offer.updateMany({
+      where: {
+        status: { in: [OfferStatus.PENDING, OfferStatus.COUNTERED] },
+        expiresAt: { lt: new Date() },
+      },
+      data: { status: OfferStatus.EXPIRED },
+    });
   }
 
-  private async notify(userId: string, type: 'OFFER_RECEIVED' | 'OFFER_COUNTERED' | 'OFFER_ACCEPTED' | 'OFFER_REJECTED' | 'OFFER_MESSAGE', title: string, message: string, entityId: string) {
+  private async notify(
+    userId: string,
+    type:
+      'OFFER_RECEIVED' | 'OFFER_COUNTERED' | 'OFFER_ACCEPTED' | 'OFFER_REJECTED' | 'OFFER_MESSAGE',
+    title: string,
+    message: string,
+    entityId: string,
+  ) {
     await this.prisma.notification.create({ data: { userId, type, title, message, entityId } });
   }
 
-  private serializeNegotiation(offer: Prisma.OfferGetPayload<{ include: typeof negotiationInclude }>, viewerId: string) {
+  private serializeNegotiation(
+    offer: Prisma.OfferGetPayload<{ include: typeof negotiationInclude }>,
+    viewerId: string,
+  ) {
     const snapshot = this.readLicenseSnapshot(offer.licenseSnapshot, offer.license);
     return {
       id: offer.id,
@@ -162,12 +250,23 @@ export class OffersService {
       acceptedAt: offer.acceptedAt?.toISOString() ?? null,
       createdAt: offer.createdAt.toISOString(),
       updatedAt: offer.updatedAt.toISOString(),
-      buyer: { id: offer.buyer.id, displayName: offer.buyer.displayName, username: offer.buyer.username, email: offer.buyer.id === viewerId ? offer.buyer.email : null },
+      buyer: {
+        id: offer.buyer.id,
+        displayName: offer.buyer.displayName,
+        username: offer.buyer.username,
+        email: offer.buyer.id === viewerId ? offer.buyer.email : null,
+      },
       producer: offer.producer,
       beat: offer.beat,
       license: snapshot,
       order: offer.order,
-      messages: offer.messages.map((item) => ({ id: item.id, message: item.message, proposedAmountCents: item.proposedAmountCents, createdAt: item.createdAt.toISOString(), sender: item.sender })),
+      messages: offer.messages.map((item) => ({
+        id: item.id,
+        message: item.message,
+        proposedAmountCents: item.proposedAmountCents,
+        createdAt: item.createdAt.toISOString(),
+        sender: item.sender,
+      })),
     };
   }
 
@@ -199,36 +298,48 @@ export class OffersService {
     };
   }
 
-  private readLicenseSnapshot(snapshotValue: Prisma.JsonValue, current: {
-    id: string;
-    type: string;
-    name: string;
-    priceCents: number;
-    deliveryFormat: string;
-    maxStreams: number | null;
-    maxDownloads: number | null;
-    maxVideos: number | null;
-    commercialUse: boolean;
-    exclusive: boolean;
-    terms: string | null;
-    requiresCredit: boolean;
-  }) {
-    const snapshot = snapshotValue && typeof snapshotValue === 'object' && !Array.isArray(snapshotValue)
-      ? snapshotValue as Record<string, unknown>
-      : {};
+  private readLicenseSnapshot(
+    snapshotValue: Prisma.JsonValue,
+    current: {
+      id: string;
+      type: string;
+      name: string;
+      priceCents: number;
+      deliveryFormat: string;
+      maxStreams: number | null;
+      maxDownloads: number | null;
+      maxVideos: number | null;
+      commercialUse: boolean;
+      exclusive: boolean;
+      terms: string | null;
+      requiresCredit: boolean;
+    },
+  ) {
+    const snapshot =
+      snapshotValue && typeof snapshotValue === 'object' && !Array.isArray(snapshotValue)
+        ? (snapshotValue as Record<string, unknown>)
+        : {};
     return {
       id: current.id,
       type: String(snapshot.type ?? current.type),
       name: String(snapshot.name ?? current.name),
       priceCents: Number(snapshot.priceCents ?? current.priceCents),
       deliveryFormat: String(snapshot.deliveryFormat ?? current.deliveryFormat),
-      maxStreams: typeof snapshot.maxStreams === 'number' ? snapshot.maxStreams : current.maxStreams,
-      maxDownloads: typeof snapshot.maxDownloads === 'number' ? snapshot.maxDownloads : current.maxDownloads,
+      maxStreams:
+        typeof snapshot.maxStreams === 'number' ? snapshot.maxStreams : current.maxStreams,
+      maxDownloads:
+        typeof snapshot.maxDownloads === 'number' ? snapshot.maxDownloads : current.maxDownloads,
       maxVideos: typeof snapshot.maxVideos === 'number' ? snapshot.maxVideos : current.maxVideos,
-      commercialUse: typeof snapshot.commercialUse === 'boolean' ? snapshot.commercialUse : current.commercialUse,
+      commercialUse:
+        typeof snapshot.commercialUse === 'boolean'
+          ? snapshot.commercialUse
+          : current.commercialUse,
       exclusive: typeof snapshot.exclusive === 'boolean' ? snapshot.exclusive : current.exclusive,
       terms: typeof snapshot.terms === 'string' ? snapshot.terms : current.terms,
-      requiresCredit: typeof snapshot.requiresCredit === 'boolean' ? snapshot.requiresCredit : current.requiresCredit,
+      requiresCredit:
+        typeof snapshot.requiresCredit === 'boolean'
+          ? snapshot.requiresCredit
+          : current.requiresCredit,
     };
   }
 
@@ -247,9 +358,13 @@ export class OffersService {
       include: { licenses: { where: { type: dto.licenseType, enabled: true } } },
     });
     if (beats.length !== beatIds.length)
-      throw new BadRequestException('Todos los beats deben ser publicados y pertenecer al productor.');
+      throw new BadRequestException(
+        'Todos los beats deben ser publicados y pertenecer al productor.',
+      );
     if (beats.some((beat) => beat.licenses.length === 0))
-      throw new BadRequestException('Cada beat debe tener activa la licencia elegida para el paquete.');
+      throw new BadRequestException(
+        'Cada beat debe tener activa la licencia elegida para el paquete.',
+      );
     if (dto.expiresAt && dto.startsAt && new Date(dto.expiresAt) <= new Date(dto.startsAt))
       throw new BadRequestException('La fecha de fin debe ser posterior a la fecha de inicio.');
     return this.prisma.producerBundle.create({
@@ -268,9 +383,14 @@ export class OffersService {
   }
 
   async updateBundle(ownerId: string, id: string, dto: UpdateBundleDto) {
-    const existing = await this.prisma.producerBundle.findFirst({ where: { id, ownerId }, include: { items: true } });
+    const existing = await this.prisma.producerBundle.findFirst({
+      where: { id, ownerId },
+      include: { items: true },
+    });
     if (!existing) throw new NotFoundException('Paquete no encontrado.');
-    const nextBeatIds = dto.beatIds ? [...new Set(dto.beatIds)] : existing.items.map((item) => item.beatId);
+    const nextBeatIds = dto.beatIds
+      ? [...new Set(dto.beatIds)]
+      : existing.items.map((item) => item.beatId);
     const nextLicenseType = dto.licenseType ?? existing.licenseType;
     if (dto.beatIds || dto.licenseType) {
       const beats = await this.prisma.beat.findMany({
@@ -278,10 +398,18 @@ export class OffersService {
         include: { licenses: { where: { type: nextLicenseType, enabled: true } } },
       });
       if (beats.length !== nextBeatIds.length || beats.some((beat) => beat.licenses.length === 0))
-        throw new BadRequestException('Los beats del paquete deben estar publicados y tener la licencia elegida activa.');
+        throw new BadRequestException(
+          'Los beats del paquete deben estar publicados y tener la licencia elegida activa.',
+        );
     }
-    const startsAt = dto.startsAt === undefined ? existing.startsAt : dto.startsAt ? new Date(dto.startsAt) : null;
-    const expiresAt = dto.expiresAt === undefined ? existing.expiresAt : dto.expiresAt ? new Date(dto.expiresAt) : null;
+    const startsAt =
+      dto.startsAt === undefined ? existing.startsAt : dto.startsAt ? new Date(dto.startsAt) : null;
+    const expiresAt =
+      dto.expiresAt === undefined
+        ? existing.expiresAt
+        : dto.expiresAt
+          ? new Date(dto.expiresAt)
+          : null;
     if (startsAt && expiresAt && expiresAt <= startsAt)
       throw new BadRequestException('La fecha de fin debe ser posterior a la fecha de inicio.');
     return this.prisma.$transaction(async (tx) => {
@@ -289,9 +417,16 @@ export class OffersService {
       return tx.producerBundle.update({
         where: { id },
         data: {
-          name: dto.name?.trim(), description: dto.description?.trim(), licenseType: dto.licenseType,
-          priceCents: dto.priceCents, active: dto.active, startsAt, expiresAt,
-          ...(dto.beatIds ? { items: { create: nextBeatIds.map((beatId, sortOrder) => ({ beatId, sortOrder })) } } : {}),
+          name: dto.name?.trim(),
+          description: dto.description?.trim(),
+          licenseType: dto.licenseType,
+          priceCents: dto.priceCents,
+          active: dto.active,
+          startsAt,
+          expiresAt,
+          ...(dto.beatIds
+            ? { items: { create: nextBeatIds.map((beatId, sortOrder) => ({ beatId, sortOrder })) } }
+            : {}),
         },
         include: offerInclude,
       });
@@ -306,7 +441,8 @@ export class OffersService {
 
   async listCoupons(ownerId: string) {
     return this.prisma.coupon.findMany({
-      where: { ownerId }, orderBy: { createdAt: 'desc' },
+      where: { ownerId },
+      orderBy: { createdAt: 'desc' },
       include: { beats: { include: { beat: { select: { id: true, title: true } } } } },
     });
   }
@@ -317,35 +453,57 @@ export class OffersService {
     if (beatIds.length) await this.assertOwnedBeats(ownerId, beatIds);
     return this.prisma.coupon.create({
       data: {
-        ownerId, code: dto.code.trim().toUpperCase(), description: dto.description?.trim() || null,
-        discountType: dto.discountType, discountValue: dto.discountValue,
-        minimumAmountCents: dto.minimumAmountCents ?? 0, maxRedemptions: dto.maxRedemptions ?? null,
-        startsAt: dto.startsAt ? new Date(dto.startsAt) : null, expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null,
+        ownerId,
+        code: dto.code.trim().toUpperCase(),
+        description: dto.description?.trim() || null,
+        discountType: dto.discountType,
+        discountValue: dto.discountValue,
+        minimumAmountCents: dto.minimumAmountCents ?? 0,
+        maxRedemptions: dto.maxRedemptions ?? null,
+        startsAt: dto.startsAt ? new Date(dto.startsAt) : null,
+        expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null,
         beats: { create: beatIds.map((beatId) => ({ beatId })) },
-      }, include: { beats: { include: { beat: { select: { id: true, title: true } } } } },
+      },
+      include: { beats: { include: { beat: { select: { id: true, title: true } } } } },
     });
   }
 
   async updateCoupon(ownerId: string, id: string, dto: UpdateCouponDto) {
-    const existing = await this.prisma.coupon.findFirst({ where: { id, ownerId }, include: { beats: true } });
+    const existing = await this.prisma.coupon.findFirst({
+      where: { id, ownerId },
+      include: { beats: true },
+    });
     if (!existing) throw new NotFoundException('Cupón no encontrado.');
     const type = dto.discountType ?? existing.discountType;
     const value = dto.discountValue ?? existing.discountValue;
     this.assertDiscount(type, value);
-    const beatIds = dto.beatIds ? [...new Set(dto.beatIds)] : existing.beats.map((item) => item.beatId);
+    const beatIds = dto.beatIds
+      ? [...new Set(dto.beatIds)]
+      : existing.beats.map((item) => item.beatId);
     if (dto.beatIds?.length) await this.assertOwnedBeats(ownerId, beatIds);
     return this.prisma.$transaction(async (tx) => {
       if (dto.beatIds) await tx.couponBeat.deleteMany({ where: { couponId: id } });
       return tx.coupon.update({
         where: { id },
         data: {
-          code: dto.code?.trim().toUpperCase(), description: dto.description?.trim(), discountType: dto.discountType,
-          discountValue: dto.discountValue, minimumAmountCents: dto.minimumAmountCents,
-          maxRedemptions: dto.maxRedemptions, active: dto.active,
-          startsAt: dto.startsAt === undefined ? undefined : dto.startsAt ? new Date(dto.startsAt) : null,
-          expiresAt: dto.expiresAt === undefined ? undefined : dto.expiresAt ? new Date(dto.expiresAt) : null,
+          code: dto.code?.trim().toUpperCase(),
+          description: dto.description?.trim(),
+          discountType: dto.discountType,
+          discountValue: dto.discountValue,
+          minimumAmountCents: dto.minimumAmountCents,
+          maxRedemptions: dto.maxRedemptions,
+          active: dto.active,
+          startsAt:
+            dto.startsAt === undefined ? undefined : dto.startsAt ? new Date(dto.startsAt) : null,
+          expiresAt:
+            dto.expiresAt === undefined
+              ? undefined
+              : dto.expiresAt
+                ? new Date(dto.expiresAt)
+                : null,
           ...(dto.beatIds ? { beats: { create: beatIds.map((beatId) => ({ beatId })) } } : {}),
-        }, include: { beats: { include: { beat: { select: { id: true, title: true } } } } },
+        },
+        include: { beats: { include: { beat: { select: { id: true, title: true } } } } },
       });
     });
   }
@@ -362,7 +520,10 @@ export class OffersService {
   }
 
   private async assertOwnedBeats(ownerId: string, beatIds: string[]) {
-    const count = await this.prisma.beat.count({ where: { ownerId, id: { in: beatIds }, status: 'PUBLISHED' } });
-    if (count !== beatIds.length) throw new BadRequestException('Solo podés asociar beats publicados de tu catálogo.');
+    const count = await this.prisma.beat.count({
+      where: { ownerId, id: { in: beatIds }, status: 'PUBLISHED' },
+    });
+    if (count !== beatIds.length)
+      throw new BadRequestException('Solo podés asociar beats publicados de tu catálogo.');
   }
 }

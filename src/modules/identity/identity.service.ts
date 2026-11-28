@@ -3,13 +3,15 @@ import {
   Injectable,
   Logger,
   ServiceUnavailableException,
+  HttpException,
+  HttpStatus,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AuthProvider, ProducerSubscriptionStatus, User, UserRole } from '@prisma/client';
 import { OAuth2Client } from 'google-auth-library';
 import jwt from 'jsonwebtoken';
-import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
+import { createHash, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { hash, compare } from 'bcryptjs';
 import { PrismaService } from '../../database/prisma.service';
 import { EmailCodeRequestDto, EmailCodeVerifyDto } from './dto/email-code.dto';
@@ -40,6 +42,11 @@ export interface AuthResult {
   token: string;
 }
 
+export interface SessionContext {
+  ipAddress?: string;
+  userAgent?: string;
+}
+
 @Injectable()
 export class IdentityService {
   private readonly logger = new Logger(IdentityService.name);
@@ -50,7 +57,7 @@ export class IdentityService {
     private readonly files: FilesService,
   ) {}
 
-  async register(dto: RegisterDto): Promise<AuthResult> {
+  async register(dto: RegisterDto, context?: SessionContext): Promise<AuthResult> {
     const email = this.normalizeEmail(dto.email);
     const requestedRole = dto.role ?? UserRole.BUYER;
     const existing = await this.prisma.user.findUnique({
@@ -76,8 +83,12 @@ export class IdentityService {
               existing.username ?? (await this.uniqueUsername(dto.displayName, email, existing.id)),
             displayName: dto.displayName.trim(),
             role: nextRole,
-            ...(nextRole === UserRole.PRODUCER && !existing.referralCode ? { referralCode: createReferralCode() } : {}),
-            ...(dto.musicPreferences !== undefined ? { musicPreferences: this.normalizeMusicPreferences(dto.musicPreferences) } : {}),
+            ...(nextRole === UserRole.PRODUCER && !existing.referralCode
+              ? { referralCode: createReferralCode() }
+              : {}),
+            ...(dto.musicPreferences !== undefined
+              ? { musicPreferences: this.normalizeMusicPreferences(dto.musicPreferences) }
+              : {}),
             ...(dto.surpriseMe !== undefined ? { surpriseMe: dto.surpriseMe } : {}),
             identities: {
               create: {
@@ -128,11 +139,13 @@ export class IdentityService {
       });
     }
 
-    return this.withSession(user, 'register');
+    return this.withSession(user, 'register', context);
   }
 
-  async loginWithPassword(dto: PasswordLoginDto): Promise<AuthResult> {
+  async loginWithPassword(dto: PasswordLoginDto, context?: SessionContext): Promise<AuthResult> {
     const email = this.normalizeEmail(dto.email);
+    const keys = this.rateLimitKeys('password', email, context?.ipAddress);
+    await this.assertRateLimit(keys, this.config.get<number>('auth.loginMaxAttempts') ?? 5);
     const identity = await this.prisma.authIdentity.findUnique({
       where: {
         provider_providerAccountId: { provider: AuthProvider.PASSWORD, providerAccountId: email },
@@ -141,21 +154,31 @@ export class IdentityService {
     });
 
     if (!identity?.passwordHash || !(await compare(dto.password, identity.passwordHash))) {
+      await this.recordRateLimitFailure(keys);
       throw new UnauthorizedException('Email o contraseña inválidos');
     }
-    if (!identity.user.isActive) throw new UnauthorizedException('La cuenta está desactivada');
+    if (!identity.user.isActive) {
+      await this.recordRateLimitFailure(keys);
+      throw new UnauthorizedException('La cuenta está desactivada');
+    }
+    await this.clearRateLimit(keys);
 
     await this.prisma.authIdentity.update({
       where: { id: identity.id },
       data: { lastLoginAt: new Date() },
     });
-    return this.withSession(identity.user, 'password-login');
+    return this.withSession(identity.user, 'password-login', context);
   }
 
   async requestLoginCode(
     dto: EmailCodeRequestDto,
+    ipAddress?: string,
   ): Promise<{ message: string; devCode?: string; delivery: 'resend' | 'development' }> {
     const email = this.normalizeEmail(dto.email);
+    const keys = this.rateLimitKeys('code-request', email, ipAddress);
+    const maxAttempts = this.config.get<number>('auth.loginMaxAttempts') ?? 5;
+    await this.assertRateLimit(keys, maxAttempts);
+    await this.recordRateLimitFailure(keys);
     const code = randomInt(100000, 1000000).toString();
     const codeHash = this.digest(code);
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
@@ -176,14 +199,22 @@ export class IdentityService {
     };
   }
 
-  async verifyLoginCode(dto: EmailCodeVerifyDto): Promise<AuthResult> {
+  async verifyLoginCode(dto: EmailCodeVerifyDto, context?: SessionContext): Promise<AuthResult> {
     const email = this.normalizeEmail(dto.email);
+    const keys = this.rateLimitKeys('code-verify', email, context?.ipAddress);
+    await this.assertRateLimit(keys, this.config.get<number>('auth.codeMaxAttempts') ?? 5);
     const latestCode = await this.prisma.loginCode.findFirst({
-      where: { email, consumedAt: null, expiresAt: { gt: new Date() } },
+      where: {
+        email,
+        consumedAt: null,
+        expiresAt: { gt: new Date() },
+        attempts: { lt: this.config.get<number>('auth.codeMaxAttempts') ?? 5 },
+      },
       orderBy: { createdAt: 'desc' },
     });
 
     if (!latestCode || !this.constantTimeEquals(latestCode.codeHash, this.digest(dto.code))) {
+      await this.recordRateLimitFailure(keys);
       if (latestCode)
         await this.prisma.loginCode.update({
           where: { id: latestCode.id },
@@ -240,7 +271,8 @@ export class IdentityService {
       });
     }
     if (!user.isActive) throw new UnauthorizedException('La cuenta está desactivada');
-    return this.withSession(user, 'email-code-login');
+    await this.clearRateLimit(keys);
+    return this.withSession(user, 'email-code-login', context);
   }
 
   async requestEmailVerification(
@@ -274,9 +306,18 @@ export class IdentityService {
     };
   }
 
-  async verifyEmailVerification(userId: string, dto: EmailVerificationDto): Promise<AuthResult> {
+  async verifyEmailVerification(
+    userId: string,
+    dto: EmailVerificationDto,
+    context?: SessionContext,
+  ): Promise<AuthResult> {
     const latestCode = await this.prisma.emailVerificationCode.findFirst({
-      where: { userId, consumedAt: null, expiresAt: { gt: new Date() } },
+      where: {
+        userId,
+        consumedAt: null,
+        expiresAt: { gt: new Date() },
+        attempts: { lt: this.config.get<number>('auth.codeMaxAttempts') ?? 5 },
+      },
       orderBy: { createdAt: 'desc' },
     });
     if (!latestCode || !this.constantTimeEquals(latestCode.codeHash, this.digest(dto.code))) {
@@ -296,7 +337,7 @@ export class IdentityService {
     ]);
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new UnauthorizedException('Sesión inválida o expirada');
-    return this.withSession(user, 'email-verification');
+    return this.withSession(user, 'email-verification', context);
   }
 
   getGoogleAuthorizationUrl(): string {
@@ -314,7 +355,7 @@ export class IdentityService {
     return url.toString();
   }
 
-  async loginWithGoogle(code: string): Promise<AuthResult> {
+  async loginWithGoogle(code: string, context?: SessionContext): Promise<AuthResult> {
     const clientId = this.config.get<string>('google.clientId');
     const clientSecret = this.config.get<string>('google.clientSecret');
     const redirectUri = this.config.getOrThrow<string>('google.redirectUri');
@@ -384,13 +425,21 @@ export class IdentityService {
       });
     }
     if (!identity.user.isActive) throw new UnauthorizedException('La cuenta está desactivada');
-    return this.withSession(identity.user, 'google-login');
+    return this.withSession(identity.user, 'google-login', context);
   }
 
   async userFromToken(token: string): Promise<PublicUser> {
     try {
       const payload = jwt.verify(token, this.jwtSecret()) as jwt.JwtPayload;
-      if (!payload.sub) throw new Error('Missing subject');
+      if (!payload.sub || !payload.jti) throw new Error('Missing session claims');
+      const session = await this.prisma.authSession.findUnique({ where: { id: payload.jti } });
+      if (
+        !session ||
+        session.userId !== payload.sub ||
+        session.revokedAt ||
+        session.expiresAt <= new Date()
+      )
+        throw new Error('Revoked session');
       const user = await this.prisma.user.findUnique({ where: { id: payload.sub } });
       if (!user || !user.isActive) throw new Error('Inactive user');
       return await this.publicUser(user);
@@ -399,11 +448,38 @@ export class IdentityService {
     }
   }
 
-  async logout(): Promise<void> {
-    return Promise.resolve();
+  async logout(token: string): Promise<void> {
+    const payload = jwt.decode(token) as jwt.JwtPayload | null;
+    if (!payload?.jti) return;
+    await this.prisma.authSession.updateMany({
+      where: { id: payload.jti, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
   }
 
-  private async withSession(user: User, reason: string): Promise<AuthResult> {
+  async revokeAllSessions(userId: string): Promise<void> {
+    await this.prisma.authSession.updateMany({
+      where: { userId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+  }
+
+  private async withSession(
+    user: User,
+    reason: string,
+    context?: SessionContext,
+  ): Promise<AuthResult> {
+    const ttlSeconds = this.config.get<number>('auth.sessionTtlSeconds') ?? 604800;
+    const sessionId = randomUUID();
+    await this.prisma.authSession.create({
+      data: {
+        id: sessionId,
+        userId: user.id,
+        expiresAt: new Date(Date.now() + ttlSeconds * 1000),
+        ipAddress: context?.ipAddress?.slice(0, 64),
+        userAgent: context?.userAgent?.slice(0, 512),
+      },
+    });
     const token = jwt.sign(
       {
         email: user.email,
@@ -414,7 +490,8 @@ export class IdentityService {
       this.jwtSecret(),
       {
         subject: user.id,
-        expiresIn: this.config.get<number>('auth.sessionTtlSeconds') ?? 604800,
+        jwtid: sessionId,
+        expiresIn: ttlSeconds,
       },
     );
     return { user: await this.publicUser(user), token };
@@ -453,7 +530,10 @@ export class IdentityService {
   }
 
   private normalizeMusicPreferences(preferences: string[]) {
-    return [...new Set(preferences.map((preference) => preference.trim()).filter(Boolean))].slice(0, 12);
+    return [...new Set(preferences.map((preference) => preference.trim()).filter(Boolean))].slice(
+      0,
+      12,
+    );
   }
 
   private digest(value: string): string {
@@ -464,6 +544,52 @@ export class IdentityService {
     const a = Buffer.from(left);
     const b = Buffer.from(right);
     return a.length === b.length && timingSafeEqual(a, b);
+  }
+
+  private rateLimitKeys(scope: string, email: string, ipAddress?: string): string[] {
+    const normalizedIp = (ipAddress || 'unknown').trim().slice(0, 120);
+    return [`auth:${scope}:email:${email}`, `auth:${scope}:ip:${normalizedIp}`];
+  }
+
+  private async assertRateLimit(keys: string[], maxAttempts: number): Promise<void> {
+    const windowMs = (this.config.get<number>('auth.loginWindowSeconds') ?? 900) * 1000;
+    const now = Date.now();
+    const buckets = await this.prisma.authRateLimit.findMany({ where: { key: { in: keys } } });
+    if (
+      buckets.some((bucket) => {
+        const isCurrent = now - bucket.windowStartedAt.getTime() < windowMs;
+        return isCurrent && bucket.attempts >= maxAttempts;
+      })
+    ) {
+      throw new HttpException(
+        'Demasiados intentos. Probá nuevamente más tarde.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+  }
+
+  private async recordRateLimitFailure(keys: string[]): Promise<void> {
+    const windowMs = (this.config.get<number>('auth.loginWindowSeconds') ?? 900) * 1000;
+    const now = new Date();
+    for (const key of keys) {
+      const bucket = await this.prisma.authRateLimit.findUnique({ where: { key } });
+      if (!bucket || now.getTime() - bucket.windowStartedAt.getTime() >= windowMs) {
+        await this.prisma.authRateLimit.upsert({
+          where: { key },
+          create: { key, windowStartedAt: now, attempts: 1 },
+          update: { windowStartedAt: now, attempts: 1 },
+        });
+      } else {
+        await this.prisma.authRateLimit.update({
+          where: { key },
+          data: { attempts: { increment: 1 } },
+        });
+      }
+    }
+  }
+
+  private async clearRateLimit(keys: string[]): Promise<void> {
+    await this.prisma.authRateLimit.deleteMany({ where: { key: { in: keys } } });
   }
 
   async uniqueUsername(

@@ -1,4 +1,11 @@
-const requiredInProduction = ['DATABASE_URL', 'JWT_SECRET'];
+const requiredInProduction = [
+  'DATABASE_URL',
+  'JWT_SECRET',
+  'RESEND_API_KEY',
+  'EMAIL_FROM',
+  'MERCADOPAGO_WEBHOOK_SECRET',
+  'MERCADOPAGO_ENVIRONMENT',
+];
 
 export function validateEnvironment(config: Record<string, unknown>): Record<string, unknown> {
   const nodeEnv = String(config.NODE_ENV ?? 'development');
@@ -12,6 +19,25 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     const missing = requiredInProduction.filter((key) => !config[key]);
     if (missing.length > 0) {
       throw new Error(`Faltan variables de entorno requeridas: ${missing.join(', ')}`);
+    }
+    if (String(config.JWT_SECRET).length < 32) {
+      throw new Error('JWT_SECRET debe tener al menos 32 caracteres en producción');
+    }
+    if (String(config.MERCADOPAGO_ENVIRONMENT) !== 'production') {
+      throw new Error('MERCADOPAGO_ENVIRONMENT debe ser production en producción');
+    }
+    if (String(config.AUTH_EXPOSE_DEV_CODE ?? 'false') === 'true') {
+      throw new Error('AUTH_EXPOSE_DEV_CODE no puede estar habilitado en producción');
+    }
+    const corsOrigins = String(config.CORS_ORIGINS ?? '')
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean);
+    if (
+      corsOrigins.length === 0 ||
+      corsOrigins.some((origin) => /localhost|127\.0\.0\.1/.test(origin))
+    ) {
+      throw new Error('CORS_ORIGINS debe contener únicamente orígenes públicos en producción');
     }
   }
 

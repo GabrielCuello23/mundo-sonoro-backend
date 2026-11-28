@@ -49,7 +49,10 @@ type PurchaseRecord = Prisma.OrderGetPayload<{ include: typeof purchaseInclude }
 
 @Injectable()
 export class PurchasesService {
-  constructor(private readonly prisma: PrismaService, private readonly files: FilesService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly files: FilesService,
+  ) {}
 
   async listForUser(userId: string, page: number, pageSize: number) {
     const skip = (page - 1) * pageSize;
@@ -111,7 +114,10 @@ export class PurchasesService {
             beat: {
               include: {
                 audioAsset: true,
-                files: { orderBy: [{ role: 'asc' }, { sortOrder: 'asc' }], include: { asset: true } },
+                files: {
+                  orderBy: [{ role: 'asc' }, { sortOrder: 'asc' }],
+                  include: { asset: true },
+                },
               },
             },
           },
@@ -121,13 +127,22 @@ export class PurchasesService {
     if (!purchase) throw new NotFoundException('Compra no encontrada.');
     const downloads = [];
     for (const item of purchase.items) {
-      const attached = item.beat.files.length > 0
-        ? item.beat.files.map((file) => ({ role: file.role, label: file.label, asset: file.asset }))
-        : [{ role: 'MASTER', label: 'Master', asset: item.beat.audioAsset }];
+      const attached =
+        item.beat.files.length > 0
+          ? item.beat.files.map((file) => ({
+              role: file.role,
+              label: file.label,
+              asset: file.asset,
+            }))
+          : [{ role: 'MASTER', label: 'Master', asset: item.beat.audioAsset }];
       for (const file of attached) {
         const signed = await this.files.withUrl(file.asset);
         await this.prisma.beatEvent.create({
-          data: { beatId: item.beatId, type: 'DOWNLOAD', metadata: { orderId: id, assetId: file.asset.id } },
+          data: {
+            beatId: item.beatId,
+            type: 'DOWNLOAD',
+            metadata: { orderId: id, assetId: file.asset.id },
+          },
         });
         downloads.push({
           orderItemId: item.id,
@@ -161,7 +176,9 @@ export class PurchasesService {
   async acceptContract(id: string, contractId: string, userId?: string, accessToken?: string) {
     const purchase = await this.getPurchase(id, userId, accessToken);
     if (purchase.status !== 'PAID')
-      throw new BadRequestException('El contrato solo puede aceptarse cuando la orden está pagada.');
+      throw new BadRequestException(
+        'El contrato solo puede aceptarse cuando la orden está pagada.',
+      );
     const item = purchase.items.find((candidate) => candidate.contract?.id === contractId);
     if (!item?.contract) throw new NotFoundException('Contrato no encontrado.');
     const acceptedAt = item.contract.acceptedAt ? new Date(item.contract.acceptedAt) : new Date();
@@ -175,7 +192,8 @@ export class PurchasesService {
   async getContractsPdf(id: string, userId?: string, accessToken?: string): Promise<Uint8Array> {
     const purchase = await this.getPurchase(id, userId, accessToken);
     const contracts = purchase.items.filter((item) => item.contract);
-    if (contracts.length === 0) throw new NotFoundException('La compra no tiene contratos generados.');
+    if (contracts.length === 0)
+      throw new NotFoundException('La compra no tiene contratos generados.');
 
     const document = await PDFDocument.create();
     const regular = await document.embedFont(StandardFonts.Helvetica);
@@ -192,7 +210,12 @@ export class PurchasesService {
         y = pageSize[1] - 56;
       }
     };
-    const drawWrapped = (text: string, font = regular, size = 9.5, color = rgb(0.16, 0.18, 0.2)) => {
+    const drawWrapped = (
+      text: string,
+      font = regular,
+      size = 9.5,
+      color = rgb(0.16, 0.18, 0.2),
+    ) => {
       const words = text.split(/\s+/);
       let line = '';
       const lines: string[] = [];
@@ -220,7 +243,12 @@ export class PurchasesService {
       color: rgb(0.08, 0.1, 0.11),
     });
     y -= 24;
-    drawWrapped(`Orden ${purchase.id} · ${new Date(purchase.createdAt).toLocaleDateString('es-AR')}`, regular, 9, rgb(0.35, 0.38, 0.4));
+    drawWrapped(
+      `Orden ${purchase.id} · ${new Date(purchase.createdAt).toLocaleDateString('es-AR')}`,
+      regular,
+      9,
+      rgb(0.35, 0.38, 0.4),
+    );
     y -= 12;
 
     contracts.forEach((item, index) => {
@@ -238,7 +266,12 @@ export class PurchasesService {
           y -= 6;
           return;
         }
-        const heading = /:$/.test(line) || line === 'ARCHIVOS ENTREGADOS:' || line === 'DERECHOS SOBRE EL MASTER:' || line === 'DERECHOS SOBRE LA COMPOSICIÓN:' || line === 'PUBLISHING:';
+        const heading =
+          /:$/.test(line) ||
+          line === 'ARCHIVOS ENTREGADOS:' ||
+          line === 'DERECHOS SOBRE EL MASTER:' ||
+          line === 'DERECHOS SOBRE LA COMPOSICIÓN:' ||
+          line === 'PUBLISHING:';
         drawWrapped(line, heading ? bold : regular, heading ? 9.5 : 9.5);
       });
       y -= 14;
@@ -260,7 +293,16 @@ export class PurchasesService {
             title: true,
             licenseName: true,
             contract: {
-              select: { id: true, status: true, version: true, installments: true, content: true, contentHash: true, acceptedAt: true, createdAt: true },
+              select: {
+                id: true,
+                status: true,
+                version: true,
+                installments: true,
+                content: true,
+                contentHash: true,
+                acceptedAt: true,
+                createdAt: true,
+              },
             },
           },
         },
@@ -275,7 +317,11 @@ export class PurchasesService {
         title: item.title,
         licenseName: item.licenseName,
         contract: item.contract
-          ? { ...item.contract, acceptedAt: item.contract.acceptedAt?.toISOString() ?? null, createdAt: item.contract.createdAt.toISOString() }
+          ? {
+              ...item.contract,
+              acceptedAt: item.contract.acceptedAt?.toISOString() ?? null,
+              createdAt: item.contract.createdAt.toISOString(),
+            }
           : null,
       })),
     };

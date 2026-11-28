@@ -9,7 +9,12 @@ import { BuyerDashboardController } from './buyer-dashboard.controller';
 
 @Module({
   imports: [ConfigModule, IdentityModule],
-  controllers: [AdminController, ProducerDashboardController, OperationsController, BuyerDashboardController],
+  controllers: [
+    AdminController,
+    ProducerDashboardController,
+    OperationsController,
+    BuyerDashboardController,
+  ],
   providers: [AdminService],
 })
 export class AdminModule {}

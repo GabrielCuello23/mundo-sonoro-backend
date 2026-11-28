@@ -13,14 +13,16 @@ describe('CreateDigitalProductDto', () => {
       licenseName: 'Royalty-free',
       previewAudioAssetId: '11111111-1111-4111-8111-111111111111',
       visibility: DigitalProductVisibility.PUBLIC,
-      licenses: [{
-        kind: SoundKitLicenseKind.ROYALTY_FREE,
-        name: 'Royalty-free',
-        priceCents: '1500',
-        futureParticipation: false,
-        profitShareBps: '0',
-        publishingShareBps: '0',
-      }],
+      licenses: [
+        {
+          kind: SoundKitLicenseKind.ROYALTY_FREE,
+          name: 'Royalty-free',
+          priceCents: '1500',
+          futureParticipation: false,
+          profitShareBps: '0',
+          publishingShareBps: '0',
+        },
+      ],
     });
 
     expect(await validate(dto)).toHaveLength(0);

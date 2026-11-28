@@ -110,6 +110,11 @@ enum ProducerSubscriptionStatus {
   CANCELLED
 }
 
+enum ProducerPlan {
+  MONTHLY
+  PRO
+}
+
 enum NotificationType {
   BEAT_LIKED
   BEAT_PLAYED
@@ -255,9 +260,12 @@ model User {
   licensePresets               LicensePreset[]
   producerOrderItems           OrderItem[]                  @relation("ProducerOrderItems")
   buyerOrders                  Order[]                      @relation("BuyerOrders")
+  sessions                     AuthSession[]
+  idempotencyRecords           AuthIdempotency[]
   mercadopagoConnection        MercadoPagoConnection?
   mercadopagoOAuthStates       MercadoPagoOAuthState[]
   producerSubscription         ProducerSubscription?
+  producerLanding              ProducerLanding?
   notifications                Notification[]
   bundles                      ProducerBundle[]
   coupons                      Coupon[]
@@ -290,6 +298,45 @@ model AuthIdentity {
   @@unique([provider, providerAccountId])
   @@index([userId])
   @@map("auth_identities")
+}
+
+model AuthSession {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  expiresAt DateTime
+  revokedAt DateTime?
+  ipAddress String?   @db.VarChar(64)
+  userAgent String?   @db.VarChar(512)
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt, expiresAt])
+  @@index([expiresAt])
+  @@map("auth_sessions")
+}
+
+model AuthRateLimit {
+  id              String   @id @default(uuid()) @db.Uuid
+  key             String   @unique @db.VarChar(380)
+  windowStartedAt DateTime
+  attempts        Int      @default(0)
+  updatedAt       DateTime @updatedAt
+
+  @@index([windowStartedAt])
+  @@map("auth_rate_limits")
+}
+
+model AuthIdempotency {
+  id           String   @id @default(uuid()) @db.Uuid
+  key          String   @unique @db.VarChar(128)
+  userId       String?  @db.Uuid
+  resourceType String   @db.VarChar(40)
+  resourceId   String   @db.Uuid
+  createdAt    DateTime @default(now())
+  user         User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, resourceType, createdAt])
+  @@map("auth_idempotency")
 }
 
 model RewardAccount {
@@ -547,6 +594,7 @@ model DigitalProductPurchase {
   publishingShareBps   Int                      @default(0)
   status               DigitalPurchaseStatus    @default(PENDING)
   providerPaymentId    String?                  @unique @db.VarChar(120)
+  idempotencyKey       String?                  @unique @db.VarChar(128)
   accessTokenHash      String?                  @unique @db.VarChar(64)
   createdAt            DateTime                 @default(now())
   updatedAt            DateTime                 @updatedAt
@@ -613,6 +661,7 @@ model ServiceOrder {
   revisionsIncluded Int                @default(1)
   revisionCount     Int                @default(0)
   providerPaymentId String?            @unique @db.VarChar(120)
+  idempotencyKey    String?            @unique @db.VarChar(128)
   paymentStatus     PaymentStatus      @default(PENDING)
   status            ServiceOrderStatus @default(REQUESTED)
   createdAt         DateTime           @default(now())
@@ -857,6 +906,7 @@ model Order {
   offerId              String?             @unique @db.Uuid
   status               OrderStatus         @default(PENDING)
   externalReference    String              @unique @db.VarChar(120)
+  idempotencyKey       String?             @unique @db.VarChar(128)
   guestAccessTokenHash String?             @unique @db.VarChar(64)
   createdAt            DateTime            @default(now())
   updatedAt            DateTime            @updatedAt
@@ -1085,6 +1135,8 @@ model MercadoPagoOAuthState {
 model ProducerSubscription {
   id                        String                     @id @default(uuid()) @db.Uuid
   userId                    String                     @unique @db.Uuid
+  plan                      ProducerPlan               @default(MONTHLY)
+  pendingPlan               ProducerPlan?
   status                    ProducerSubscriptionStatus @default(TRIAL)
   trialStartedAt            DateTime
   trialEndsAt               DateTime
@@ -1107,6 +1159,25 @@ model ProducerSubscription {
   @@index([freeAccessEndsAt])
   @@index([currentPeriodEndsAt])
   @@map("producer_subscriptions")
+}
+
+model ProducerLanding {
+  id             String   @id @default(uuid()) @db.Uuid
+  userId         String   @unique @db.Uuid
+  enabled        Boolean  @default(true)
+  heroTitle      String?  @db.VarChar(120)
+  heroSubtitle   String?  @db.VarChar(280)
+  logoUrl        String?  @db.VarChar(1024)
+  coverUrl       String?  @db.VarChar(1024)
+  primaryColor   String   @default("#d8fa6d") @db.VarChar(7)
+  secondaryColor String   @default("#ff846c") @db.VarChar(7)
+  seoTitle       String?  @db.VarChar(160)
+  seoDescription String?  @db.VarChar(320)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("producer_landings")
 }
 
 model Tenant {

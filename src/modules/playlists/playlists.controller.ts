@@ -1,4 +1,16 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req, UnauthorizedException } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+  Req,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Request } from 'express';
 import { IdentityService } from '../identity/identity.service';
@@ -18,33 +30,75 @@ export class PlaylistsController {
   ) {}
 
   @Get()
-  async list(@Req() request: Request) { return this.playlists.listMine(await this.userId(request)); }
+  async list(@Req() request: Request) {
+    return this.playlists.listMine(await this.userId(request));
+  }
 
   @Post()
-  async create(@Req() request: Request, @Body() dto: CreatePlaylistDto) { return this.playlists.create(await this.userId(request), dto); }
+  async create(@Req() request: Request, @Body() dto: CreatePlaylistDto) {
+    return this.playlists.create(await this.userId(request), dto);
+  }
 
   @Get('recommendations')
-  async recommendations(@Req() request: Request, @Query('genre') genre?: string, @Query('sort') sort?: 'popular' | 'recent', @Query('surprise') surprise?: string) {
-    return this.playlists.recommendations(await this.userId(request), genre, sort === 'recent' ? 'recent' : 'popular', surprise === 'true');
+  async recommendations(
+    @Req() request: Request,
+    @Query('genre') genre?: string,
+    @Query('sort') sort?: 'popular' | 'recent',
+    @Query('surprise') surprise?: string,
+  ) {
+    return this.playlists.recommendations(
+      await this.userId(request),
+      genre,
+      sort === 'recent' ? 'recent' : 'popular',
+      surprise === 'true',
+    );
   }
 
   @Get(':id')
-  async get(@Req() request: Request, @Param('id', new ParseUUIDPipe()) id: string) { return this.playlists.getMine(await this.userId(request), id); }
+  async get(@Req() request: Request, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.playlists.getMine(await this.userId(request), id);
+  }
 
   @Patch(':id')
-  async update(@Req() request: Request, @Param('id', new ParseUUIDPipe()) id: string, @Body() dto: UpdatePlaylistDto) { return this.playlists.update(await this.userId(request), id, dto); }
+  async update(
+    @Req() request: Request,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: UpdatePlaylistDto,
+  ) {
+    return this.playlists.update(await this.userId(request), id, dto);
+  }
 
   @Delete(':id')
-  async remove(@Req() request: Request, @Param('id', new ParseUUIDPipe()) id: string) { return this.playlists.remove(await this.userId(request), id); }
+  async remove(@Req() request: Request, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.playlists.remove(await this.userId(request), id);
+  }
 
   @Post(':id/items')
-  async addItem(@Req() request: Request, @Param('id', new ParseUUIDPipe()) id: string, @Body() dto: AddPlaylistItemDto) { return this.playlists.addItem(await this.userId(request), id, dto); }
+  async addItem(
+    @Req() request: Request,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: AddPlaylistItemDto,
+  ) {
+    return this.playlists.addItem(await this.userId(request), id, dto);
+  }
 
   @Delete(':id/items/:beatId')
-  async removeItem(@Req() request: Request, @Param('id', new ParseUUIDPipe()) id: string, @Param('beatId', new ParseUUIDPipe()) beatId: string) { return this.playlists.removeItem(await this.userId(request), id, beatId); }
+  async removeItem(
+    @Req() request: Request,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('beatId', new ParseUUIDPipe()) beatId: string,
+  ) {
+    return this.playlists.removeItem(await this.userId(request), id, beatId);
+  }
 
   @Patch(':id/items/reorder')
-  async reorder(@Req() request: Request, @Param('id', new ParseUUIDPipe()) id: string, @Body() dto: ReorderPlaylistDto) { return this.playlists.reorder(await this.userId(request), id, dto); }
+  async reorder(
+    @Req() request: Request,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: ReorderPlaylistDto,
+  ) {
+    return this.playlists.reorder(await this.userId(request), id, dto);
+  }
 
   private userId(request: Request) {
     const token = request.cookies?.[this.config.getOrThrow<string>('auth.sessionCookieName')];
@@ -59,5 +113,7 @@ export class PublicPlaylistsController {
 
   @Public()
   @Get(':slug')
-  get(@Param('slug') slug: string) { return this.playlists.getPublic(slug); }
+  get(@Param('slug') slug: string) {
+    return this.playlists.getPublic(slug);
+  }
 }

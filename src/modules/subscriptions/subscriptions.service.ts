@@ -1,11 +1,34 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import { ProducerSubscriptionStatus, UserRole } from '@prisma/client';
+import { ProducerPlan, ProducerSubscriptionStatus, UserRole } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 
 export const PRODUCER_TRIAL_DAYS = 7;
 export const PRODUCER_TRIAL_BEAT_LIMIT = 10;
 export const PRODUCER_MONTHLY_PRICE_CENTS = 1_500_000;
+export const PRODUCER_PRO_PRICE_CENTS = 2_000_000;
 export const PRODUCER_MONTHLY_CURRENCY = 'ARS';
+
+export const PRODUCER_PLAN_PRICES = {
+  [ProducerPlan.MONTHLY]: PRODUCER_MONTHLY_PRICE_CENTS,
+  [ProducerPlan.PRO]: PRODUCER_PRO_PRICE_CENTS,
+} as const;
+
+export function isProducerSubscriptionActive(
+  subscription: {
+    status: ProducerSubscriptionStatus;
+    trialEndsAt: Date;
+    freeAccessEndsAt: Date | null;
+    currentPeriodEndsAt: Date | null;
+  },
+  now = new Date(),
+): boolean {
+  if (subscription.freeAccessEndsAt && subscription.freeAccessEndsAt > now) return true;
+  if (subscription.status === ProducerSubscriptionStatus.TRIAL)
+    return subscription.trialEndsAt > now;
+  if (subscription.status === ProducerSubscriptionStatus.ACTIVE)
+    return !subscription.currentPeriodEndsAt || subscription.currentPeriodEndsAt > now;
+  return false;
+}
 
 @Injectable()
 export class SubscriptionsService {
@@ -20,6 +43,7 @@ export class SubscriptionsService {
         userId,
         // The free plan is the safe default when no plan was selected.
         status: ProducerSubscriptionStatus.TRIAL,
+        plan: ProducerPlan.MONTHLY,
         trialStartedAt: startedAt,
         trialEndsAt: endsAt,
         monthlyPriceCents: PRODUCER_MONTHLY_PRICE_CENTS,
@@ -50,13 +74,17 @@ export class SubscriptionsService {
     const isActive = status === ProducerSubscriptionStatus.ACTIVE;
     const isFree = Boolean(subscription.freeAccessEndsAt && subscription.freeAccessEndsAt > now);
     const planActive = isTrial || isActive || isFree;
+    const subscriptionPlan = subscription.plan;
     return {
       status,
-      plan: isFree || isTrial ? 'FREE' : 'MONTHLY',
+      plan: planActive ? subscriptionPlan : 'FREE',
+      subscriptionPlan,
       planActive,
       isTrial,
       isActive,
       isFree,
+      isPro: planActive && subscriptionPlan === ProducerPlan.PRO,
+      canUseProStorefront: planActive && subscriptionPlan === ProducerPlan.PRO,
       canUpload: isActive || (isTrial && beatCount < PRODUCER_TRIAL_BEAT_LIMIT),
       beatCount,
       beatLimit: isActive ? null : PRODUCER_TRIAL_BEAT_LIMIT,
@@ -65,7 +93,29 @@ export class SubscriptionsService {
       currentPeriodEndsAt: subscription.currentPeriodEndsAt?.toISOString() ?? null,
       monthlyPrice: subscription.monthlyPriceCents / 100,
       currency: subscription.currency,
+      plans: {
+        [ProducerPlan.MONTHLY]: {
+          price: PRODUCER_MONTHLY_PRICE_CENTS / 100,
+          currency: PRODUCER_MONTHLY_CURRENCY,
+        },
+        [ProducerPlan.PRO]: {
+          price: PRODUCER_PRO_PRICE_CENTS / 100,
+          currency: PRODUCER_MONTHLY_CURRENCY,
+        },
+      },
     };
+  }
+
+  async preparePlan(userId: string, plan: ProducerPlan) {
+    const subscription = await this.ensureForProducer(userId);
+    return this.prisma.producerSubscription.update({
+      where: { id: subscription.id },
+      data: {
+        pendingPlan: plan,
+        monthlyPriceCents: PRODUCER_PLAN_PRICES[plan],
+        currency: PRODUCER_MONTHLY_CURRENCY,
+      },
+    });
   }
 
   async assertCanCreateBeat(userId: string): Promise<void> {
@@ -94,11 +144,17 @@ export class SubscriptionsService {
   ) {
     const startedAt = new Date();
     const endsAt = new Date(startedAt);
+    const subscription = await this.prisma.producerSubscription.findUniqueOrThrow({
+      where: { userId },
+      select: { plan: true, pendingPlan: true },
+    });
     endsAt.setMonth(endsAt.getMonth() + 1);
     return this.prisma.producerSubscription.update({
       where: { userId },
       data: {
         status: ProducerSubscriptionStatus.ACTIVE,
+        plan: subscription.pendingPlan ?? subscription.plan,
+        pendingPlan: null,
         currentPeriodStartedAt: startedAt,
         currentPeriodEndsAt: endsAt,
         freeAccessEndsAt: null,

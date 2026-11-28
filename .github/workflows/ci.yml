@@ -1,0 +1,46 @@
+name: Backend CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: mundo_sonoro
+          POSTGRES_USER: mundo_sonoro
+          POSTGRES_PASSWORD: mundo_sonoro
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U mundo_sonoro -d mundo_sonoro"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://mundo_sonoro:mundo_sonoro@localhost:5432/mundo_sonoro?schema=public
+      JWT_SECRET: ci-only-secret-with-at-least-32-characters
+      SESSION_COOKIE_NAME: mundo_sonoro_session
+      CORS_ORIGINS: http://localhost:3000
+      MERCADOPAGO_ENVIRONMENT: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.20.0
+          cache: npm
+      - run: npm ci
+      - run: npm run db:generate
+      - run: npm run db:validate
+      - run: npm run lint
+      - run: npm run build
+      - run: npm run db:deploy
+      - run: npm test -- --runInBand
+      - run: npm run test:e2e -- --runInBand

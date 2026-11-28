@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
   ServiceUnavailableException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -18,6 +19,7 @@ import {
   OfferStatus,
   PaymentProvider,
   PaymentStatus,
+  ProducerPlan,
   PurchaseContractStatus,
   Prisma,
   ServiceOrderStatus,
@@ -32,6 +34,7 @@ import {
   createCipheriv,
   createDecipheriv,
   createHash,
+  createHmac,
   randomBytes,
   randomUUID,
   timingSafeEqual,
@@ -39,6 +42,7 @@ import {
 import { PrismaService } from '../../database/prisma.service';
 import { CreateMercadoPagoPaymentDto } from './dto/create-mercadopago-payment.dto';
 import { CreateSubscriptionPaymentDto } from './dto/create-subscription-payment.dto';
+import { CreateSubscriptionOrderDto } from './dto/create-subscription-order.dto';
 import { QuotePaymentDto } from './dto/quote-payment.dto';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { RewardsService } from '../rewards/rewards.service';
@@ -190,9 +194,16 @@ export class PaymentsService {
     );
   }
 
-  async createMercadoPagoPayment(dto: CreateMercadoPagoPaymentDto, buyerId?: string) {
+  async createMercadoPagoPayment(
+    dto: CreateMercadoPagoPaymentDto,
+    buyerId?: string,
+    idempotencyKey?: string,
+  ) {
+    const normalizedIdempotencyKey = this.normalizeIdempotencyKey(idempotencyKey);
     if (!dto.acceptLicenseTerms)
-      throw new BadRequestException('Debés aceptar el resumen de derechos y las condiciones de la licencia.');
+      throw new BadRequestException(
+        'Debés aceptar el resumen de derechos y las condiciones de la licencia.',
+      );
     if (buyerId) {
       const buyer = await this.prisma.user.findUnique({
         where: { id: buyerId },
@@ -200,15 +211,39 @@ export class PaymentsService {
       });
       if (!buyer?.isActive) throw new BadRequestException('La cuenta compradora no está activa.');
     }
-    if (dto.serviceOrderId) return this.createServiceOrderPayment(dto, buyerId);
-    if (dto.digitalProductId) return this.createDigitalProductPayment(dto, buyerId);
+    if (normalizedIdempotencyKey) {
+      const existing = await this.prisma.order.findUnique({
+        where: { idempotencyKey: normalizedIdempotencyKey },
+        include: { payments: { orderBy: { createdAt: 'desc' }, take: 1 } },
+      });
+      if (existing) {
+        if (existing.buyerId && existing.buyerId !== buyerId)
+          throw new ForbiddenException('La clave de idempotencia pertenece a otra cuenta.');
+        return {
+          orderId: existing.id,
+          paymentId: existing.payments[0]?.providerPaymentId ?? null,
+          status: existing.payments[0]?.status.toLowerCase() ?? existing.status.toLowerCase(),
+          statusDetail: existing.payments[0]?.statusDetail ?? null,
+          subtotalCents: existing.subtotalCents,
+          discountCents: existing.discountCents,
+          totalCents: existing.totalCents,
+        };
+      }
+    }
+    if (dto.serviceOrderId)
+      return this.createServiceOrderPayment(dto, buyerId, normalizedIdempotencyKey);
+    if (dto.digitalProductId)
+      return this.createDigitalProductPayment(dto, buyerId, normalizedIdempotencyKey);
     let acceptedOffer: Prisma.OfferGetPayload<{
       include: {
         beat: {
           include: {
             owner: { select: { id: true; displayName: true } };
             audioAsset: { select: { originalName: true } };
-            files: { orderBy: [{ role: 'asc' }, { sortOrder: 'asc' }]; include: { asset: { select: { originalName: true } } } };
+            files: {
+              orderBy: [{ role: 'asc' }, { sortOrder: 'asc' }];
+              include: { asset: { select: { originalName: true } } };
+            };
           };
         };
         license: true;
@@ -222,7 +257,10 @@ export class PaymentsService {
           buyerId,
           status: OfferStatus.ACCEPTED,
           order: null,
-          beat: { status: BeatStatus.PUBLISHED, owner: { isActive: true, role: UserRole.PRODUCER } },
+          beat: {
+            status: BeatStatus.PUBLISHED,
+            owner: { isActive: true, role: UserRole.PRODUCER },
+          },
           license: { enabled: true },
         },
         include: {
@@ -244,10 +282,17 @@ export class PaymentsService {
         throw new BadRequestException('La oferta aceptada ya venció.');
     }
     const hasCart = Boolean(dto.items?.length);
-    const selectionCount = [Boolean(dto.beatId), Boolean(dto.bundleId), hasCart].filter(Boolean).length;
-    if (!acceptedOffer && selectionCount === 0) throw new BadRequestException('Seleccioná un beat, un paquete o artículos del carrito.');
-    if (acceptedOffer && selectionCount > 0) throw new BadRequestException('No se puede combinar una oferta aceptada con otra selección.');
-    if (selectionCount > 1) throw new BadRequestException('No se puede combinar beat, paquete y carrito en la misma orden.');
+    const selectionCount = [Boolean(dto.beatId), Boolean(dto.bundleId), hasCart].filter(
+      Boolean,
+    ).length;
+    if (!acceptedOffer && selectionCount === 0)
+      throw new BadRequestException('Seleccioná un beat, un paquete o artículos del carrito.');
+    if (acceptedOffer && selectionCount > 0)
+      throw new BadRequestException('No se puede combinar una oferta aceptada con otra selección.');
+    if (selectionCount > 1)
+      throw new BadRequestException(
+        'No se puede combinar beat, paquete y carrito en la misma orden.',
+      );
     const now = new Date();
     let ownerId: string;
     let description: string;
@@ -257,15 +302,25 @@ export class PaymentsService {
     let lines: PurchaseLine[];
 
     if (acceptedOffer) {
-      const negotiatedLicense = this.offerLicenseSnapshot(acceptedOffer.licenseSnapshot, acceptedOffer.license);
+      const negotiatedLicense = this.offerLicenseSnapshot(
+        acceptedOffer.licenseSnapshot,
+        acceptedOffer.license,
+      );
       ownerId = acceptedOffer.producerId;
       description = `Oferta aceptada: ${acceptedOffer.beat.title} - ${negotiatedLicense.name}`;
       baseAmountCents = acceptedOffer.amountCents;
-      lines = [this.purchaseLine(acceptedOffer.beat, negotiatedLicense, this.deliveryFileNames(acceptedOffer.beat))];
+      lines = [
+        this.purchaseLine(
+          acceptedOffer.beat,
+          negotiatedLicense,
+          this.deliveryFileNames(acceptedOffer.beat),
+        ),
+      ];
     } else if (dto.bundleId) {
       const bundle = await this.prisma.producerBundle.findFirst({
         where: {
-          id: dto.bundleId, active: true,
+          id: dto.bundleId,
+          active: true,
           OR: [{ startsAt: null }, { startsAt: { lte: now } }],
           AND: [{ OR: [{ expiresAt: null }, { expiresAt: { gte: now } }] }],
         },
@@ -276,7 +331,11 @@ export class PaymentsService {
       });
       if (!bundle) throw new BadRequestException('El paquete no está disponible.');
       const bundleBeats = await this.prisma.beat.findMany({
-        where: { id: { in: bundle.items.map((item) => item.beatId) }, status: BeatStatus.PUBLISHED, OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }] },
+        where: {
+          id: { in: bundle.items.map((item) => item.beatId) },
+          status: BeatStatus.PUBLISHED,
+          OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }],
+        },
         include: {
           licenses: { where: { type: bundle.licenseType, enabled: true } },
           audioAsset: { select: { originalName: true } },
@@ -286,7 +345,10 @@ export class PaymentsService {
           },
         },
       });
-      if (bundleBeats.length !== bundle.items.length || bundleBeats.some((beat) => !beat.licenses[0]))
+      if (
+        bundleBeats.length !== bundle.items.length ||
+        bundleBeats.some((beat) => !beat.licenses[0])
+      )
         throw new BadRequestException('Uno de los beats del paquete ya no está disponible.');
       ownerId = bundle.owner.id;
       bundleId = bundle.id;
@@ -300,7 +362,8 @@ export class PaymentsService {
     } else if (hasCart) {
       const cartItems = dto.items!;
       const uniqueKeys = new Set(cartItems.map((item) => `${item.beatId}:${item.licenseId}`));
-      if (uniqueKeys.size !== cartItems.length) throw new BadRequestException('El carrito contiene artículos repetidos.');
+      if (uniqueKeys.size !== cartItems.length)
+        throw new BadRequestException('El carrito contiene artículos repetidos.');
       const beats = await this.prisma.beat.findMany({
         where: {
           id: { in: cartItems.map((item) => item.beatId) },
@@ -317,14 +380,19 @@ export class PaymentsService {
           },
         },
       });
-      if (beats.length !== cartItems.length) throw new BadRequestException('Uno de los beats del carrito ya no está disponible.');
+      if (beats.length !== cartItems.length)
+        throw new BadRequestException('Uno de los beats del carrito ya no está disponible.');
       const owners = new Set(beats.map((beat) => beat.owner.id));
-      if (owners.size !== 1) throw new BadRequestException('Por ahora el carrito debe contener beats del mismo productor.');
+      if (owners.size !== 1)
+        throw new BadRequestException(
+          'Por ahora el carrito debe contener beats del mismo productor.',
+        );
       ownerId = beats[0].owner.id;
       lines = cartItems.map((item) => {
         const beat = beats.find((candidate) => candidate.id === item.beatId);
         const license = beat?.licenses.find((candidate) => candidate.id === item.licenseId);
-        if (!beat || !license) throw new BadRequestException('Una licencia del carrito ya no está disponible.');
+        if (!beat || !license)
+          throw new BadRequestException('Una licencia del carrito ya no está disponible.');
         return this.purchaseLine(beat, license, this.deliveryFileNames(beat));
       });
       description = `Carrito de ${lines.length} beats`;
@@ -332,7 +400,12 @@ export class PaymentsService {
     } else {
       if (!dto.licenseId) throw new BadRequestException('Seleccioná una licencia.');
       const beat = await this.prisma.beat.findFirst({
-        where: { id: dto.beatId, status: BeatStatus.PUBLISHED, OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }], licenses: { some: { id: dto.licenseId, enabled: true } } },
+        where: {
+          id: dto.beatId,
+          status: BeatStatus.PUBLISHED,
+          OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }],
+          licenses: { some: { id: dto.licenseId, enabled: true } },
+        },
         include: {
           owner: { select: { id: true, displayName: true } },
           licenses: { where: { id: dto.licenseId, enabled: true }, take: 1 },
@@ -344,14 +417,20 @@ export class PaymentsService {
         },
       });
       const license = beat?.licenses[0];
-      if (!beat || !license) throw new BadRequestException('El beat o la licencia no están disponibles.');
+      if (!beat || !license)
+        throw new BadRequestException('El beat o la licencia no están disponibles.');
       ownerId = beat.owner.id;
       description = `${beat.title} - ${license.name}`;
       baseAmountCents = license.priceCents;
       lines = [this.purchaseLine(beat, license, this.deliveryFileNames(beat))];
     }
 
-    const promotion = await this.resolveCoupon(ownerId, dto.couponCode, baseAmountCents, lines.map((line) => line.beatId));
+    const promotion = await this.resolveCoupon(
+      ownerId,
+      dto.couponCode,
+      baseAmountCents,
+      lines.map((line) => line.beatId),
+    );
     const referral = await this.resolveReferralCode(dto.referralCode, buyerId, dto.buyerEmail);
     const totalCents = baseAmountCents - promotion.discountCents;
     const allocatedPrices = this.allocatePrices(lines, totalCents);
@@ -379,6 +458,7 @@ export class PaymentsService {
         referralProducerId: referral?.producerId,
         offerId,
         externalReference,
+        idempotencyKey: normalizedIdempotencyKey,
         guestAccessTokenHash: purchaseAccessToken
           ? this.hashPurchaseAccessToken(purchaseAccessToken)
           : undefined,
@@ -422,7 +502,7 @@ export class PaymentsService {
         payments: {
           create: {
             provider: PaymentProvider.MERCADO_PAGO,
-          amountCents: totalCents,
+            amountCents: totalCents,
             marketplaceFeeCents,
           },
         },
@@ -455,7 +535,7 @@ export class PaymentsService {
             ...(promotion.couponId ? { couponId: promotion.couponId } : {}),
           },
         },
-        requestOptions: { idempotencyKey: externalReference },
+        requestOptions: { idempotencyKey: normalizedIdempotencyKey ?? externalReference },
       });
 
       const paymentStatus = this.mapPaymentStatus(response.status);
@@ -474,7 +554,10 @@ export class PaymentsService {
       ]);
 
       if (paymentStatus === PaymentStatus.APPROVED && promotion.couponId)
-        await this.prisma.coupon.update({ where: { id: promotion.couponId }, data: { usedCount: { increment: 1 } } });
+        await this.prisma.coupon.update({
+          where: { id: promotion.couponId },
+          data: { usedCount: { increment: 1 } },
+        });
       if (paymentStatus === PaymentStatus.APPROVED) {
         await this.activateContracts(order.id);
         await this.rewards.awardReferralForPaidOrder(order.id);
@@ -505,16 +588,51 @@ export class PaymentsService {
     }
   }
 
-  private async createDigitalProductPayment(dto: CreateMercadoPagoPaymentDto, buyerId?: string) {
+  private async createDigitalProductPayment(
+    dto: CreateMercadoPagoPaymentDto,
+    buyerId?: string,
+    idempotencyKey?: string,
+  ) {
+    if (idempotencyKey) {
+      const existing = await this.prisma.digitalProductPurchase.findUnique({
+        where: { idempotencyKey },
+      });
+      if (existing) {
+        if (existing.buyerId && existing.buyerId !== buyerId)
+          throw new ForbiddenException('La clave de idempotencia pertenece a otra cuenta.');
+        return {
+          digitalProductPurchaseId: existing.id,
+          digitalProductLicenseId: existing.licenseId,
+          paymentId: existing.providerPaymentId,
+          status: existing.status === DigitalPurchaseStatus.PAID ? 'approved' : 'pending',
+          totalCents: existing.priceCents,
+        };
+      }
+    }
     const product = await this.prisma.digitalProduct.findFirst({
-      where: { id: dto.digitalProductId, status: DigitalProductStatus.PUBLISHED, visibility: { in: [DigitalProductVisibility.PUBLIC, DigitalProductVisibility.UNLISTED] }, OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }], owner: { isActive: true, role: UserRole.PRODUCER } },
+      where: {
+        id: dto.digitalProductId,
+        status: DigitalProductStatus.PUBLISHED,
+        visibility: { in: [DigitalProductVisibility.PUBLIC, DigitalProductVisibility.UNLISTED] },
+        OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
+        owner: { isActive: true, role: UserRole.PRODUCER },
+      },
       include: { owner: { select: { id: true } } },
     });
     if (!product) throw new BadRequestException('El sound kit no está disponible.');
-    const license = await this.prisma.digitalProductLicense.findFirst({ where: { productId: product.id, id: dto.digitalProductLicenseId, enabled: true } })
-      ?? await this.prisma.digitalProductLicense.findFirst({ where: { productId: product.id, enabled: true }, orderBy: { sortOrder: 'asc' } });
+    const license =
+      (await this.prisma.digitalProductLicense.findFirst({
+        where: { productId: product.id, id: dto.digitalProductLicenseId, enabled: true },
+      })) ??
+      (await this.prisma.digitalProductLicense.findFirst({
+        where: { productId: product.id, enabled: true },
+        orderBy: { sortOrder: 'asc' },
+      }));
     if (!license) throw new BadRequestException('El sound kit no tiene una licencia disponible.');
-    const collaborators = await this.prisma.digitalProductCollaborator.findMany({ where: { productId: product.id }, orderBy: { sortOrder: 'asc' } });
+    const collaborators = await this.prisma.digitalProductCollaborator.findMany({
+      where: { productId: product.id },
+      orderBy: { sortOrder: 'asc' },
+    });
     const sellerAccessToken = await this.mercadoPagoAccessToken(product.owner.id);
     const externalReference = `digital_${randomUUID()}`;
     const purchaseAccessToken = buyerId ? null : randomBytes(32).toString('base64url');
@@ -523,6 +641,7 @@ export class PaymentsService {
         productId: product.id,
         buyerId: buyerId ?? undefined,
         buyerEmail: dto.buyerEmail.trim().toLowerCase(),
+        idempotencyKey,
         currency: this.config.get<string>('mercadopago.currencyId') ?? 'ARS',
         priceCents: license.priceCents,
         licenseId: license.id,
@@ -531,13 +650,41 @@ export class PaymentsService {
         licenseTermsSnapshot: license.terms,
         profitShareBps: license.profitShareBps,
         publishingShareBps: license.publishingShareBps,
-        accessTokenHash: purchaseAccessToken ? this.hashPurchaseAccessToken(purchaseAccessToken) : undefined,
-        contract: { create: { status: PurchaseContractStatus.PENDING, content: this.digitalProductContract(product, license, collaborators, dto.buyerEmail.trim().toLowerCase()), contentHash: '' } },
+        accessTokenHash: purchaseAccessToken
+          ? this.hashPurchaseAccessToken(purchaseAccessToken)
+          : undefined,
+        contract: {
+          create: {
+            status: PurchaseContractStatus.PENDING,
+            content: this.digitalProductContract(
+              product,
+              license,
+              collaborators,
+              dto.buyerEmail.trim().toLowerCase(),
+            ),
+            contentHash: '',
+          },
+        },
       },
     });
-    const contractContent = this.digitalProductContract(product, license, collaborators, dto.buyerEmail.trim().toLowerCase(), purchase.id);
-    await this.prisma.digitalPurchaseContract.update({ where: { purchaseId: purchase.id }, data: { content: contractContent, contentHash: createHash('sha256').update(contractContent).digest('hex') } });
-    const feePercent = Math.max(0, Math.min(100, this.config.get<number>('mercadopago.marketplaceFeePercent') ?? 10));
+    const contractContent = this.digitalProductContract(
+      product,
+      license,
+      collaborators,
+      dto.buyerEmail.trim().toLowerCase(),
+      purchase.id,
+    );
+    await this.prisma.digitalPurchaseContract.update({
+      where: { purchaseId: purchase.id },
+      data: {
+        content: contractContent,
+        contentHash: createHash('sha256').update(contractContent).digest('hex'),
+      },
+    });
+    const feePercent = Math.max(
+      0,
+      Math.min(100, this.config.get<number>('mercadopago.marketplaceFeePercent') ?? 10),
+    );
     const marketplaceFeeCents = Math.round((license.priceCents * feePercent) / 100);
     try {
       const response = await this.mercadoPagoPayment(sellerAccessToken).create({
@@ -549,35 +696,94 @@ export class PaymentsService {
           payment_method_id: dto.paymentMethodId,
           ...(dto.issuerId ? { issuer_id: dto.issuerId } : {}),
           payer: { email: dto.buyerEmail.trim().toLowerCase() },
-          application_fee: Math.round((license.priceCents * feePercent) / 100) / 100,
+          application_fee: marketplaceFeeCents / 100,
           external_reference: externalReference,
-          ...(this.config.get<string>('mercadopago.webhookUrl') ? { notification_url: this.config.get<string>('mercadopago.webhookUrl') } : {}),
-          metadata: { digitalProductPurchaseId: purchase.id, digitalProductId: product.id, digitalProductLicenseId: license.id },
+          ...(this.config.get<string>('mercadopago.webhookUrl')
+            ? { notification_url: this.config.get<string>('mercadopago.webhookUrl') }
+            : {}),
+          metadata: {
+            digitalProductPurchaseId: purchase.id,
+            digitalProductId: product.id,
+            digitalProductLicenseId: license.id,
+          },
         },
-        requestOptions: { idempotencyKey: externalReference },
+        requestOptions: { idempotencyKey: idempotencyKey ?? externalReference },
       });
       const paymentStatus = this.mapPaymentStatus(response.status);
-      const purchaseStatus = paymentStatus === PaymentStatus.APPROVED ? DigitalPurchaseStatus.PAID : DigitalPurchaseStatus.PENDING;
-      await this.prisma.digitalProductPurchase.update({ where: { id: purchase.id }, data: { providerPaymentId: response.id?.toString(), status: purchaseStatus } });
-      if (purchaseStatus === DigitalPurchaseStatus.PAID) await this.prisma.digitalPurchaseContract.update({ where: { purchaseId: purchase.id }, data: { status: PurchaseContractStatus.ACTIVE, acceptedAt: new Date() } });
-      return { digitalProductPurchaseId: purchase.id, digitalProductLicenseId: license.id, paymentId: response.id?.toString() ?? null, status: response.status ?? 'pending', statusDetail: response.status_detail ?? null, totalCents: license.priceCents, ...(purchaseAccessToken ? { purchaseAccessToken } : {}) };
+      const purchaseStatus =
+        paymentStatus === PaymentStatus.APPROVED
+          ? DigitalPurchaseStatus.PAID
+          : DigitalPurchaseStatus.PENDING;
+      await this.prisma.digitalProductPurchase.update({
+        where: { id: purchase.id },
+        data: { providerPaymentId: response.id?.toString(), status: purchaseStatus },
+      });
+      if (purchaseStatus === DigitalPurchaseStatus.PAID)
+        await this.prisma.digitalPurchaseContract.update({
+          where: { purchaseId: purchase.id },
+          data: { status: PurchaseContractStatus.ACTIVE, acceptedAt: new Date() },
+        });
+      return {
+        digitalProductPurchaseId: purchase.id,
+        digitalProductLicenseId: license.id,
+        paymentId: response.id?.toString() ?? null,
+        status: response.status ?? 'pending',
+        statusDetail: response.status_detail ?? null,
+        totalCents: license.priceCents,
+        ...(purchaseAccessToken ? { purchaseAccessToken } : {}),
+      };
     } catch (error) {
-      await this.prisma.digitalProductPurchase.update({ where: { id: purchase.id }, data: { status: DigitalPurchaseStatus.CANCELLED } });
+      await this.prisma.digitalProductPurchase.update({
+        where: { id: purchase.id },
+        data: { status: DigitalPurchaseStatus.CANCELLED },
+      });
       if (error instanceof BadRequestException) throw error;
       throw new BadRequestException('Mercado Pago no pudo procesar la compra del sound kit.');
     }
   }
 
-  private async createServiceOrderPayment(dto: CreateMercadoPagoPaymentDto, buyerId?: string) {
+  private async createServiceOrderPayment(
+    dto: CreateMercadoPagoPaymentDto,
+    buyerId?: string,
+    idempotencyKey?: string,
+  ) {
     if (!buyerId) throw new BadRequestException('Iniciá sesión para pagar un servicio.');
     const order = await this.prisma.serviceOrder.findFirst({
-      where: { id: dto.serviceOrderId, buyerId, status: { in: [ServiceOrderStatus.REQUESTED, ServiceOrderStatus.ACCEPTED] } },
+      where: {
+        id: dto.serviceOrderId,
+        buyerId,
+        status: { in: [ServiceOrderStatus.REQUESTED, ServiceOrderStatus.ACCEPTED] },
+      },
       include: { offering: true },
     });
-    if (!order || !order.agreedPriceCents) throw new BadRequestException('El pedido de servicio no está disponible para pagar.');
+    if (!order || !order.agreedPriceCents)
+      throw new BadRequestException('El pedido de servicio no está disponible para pagar.');
+    if (idempotencyKey) {
+      const existing = await this.prisma.serviceOrder.findUnique({
+        where: { idempotencyKey },
+      });
+      if (existing) {
+        if (existing.buyerId && existing.buyerId !== buyerId)
+          throw new ForbiddenException('La clave de idempotencia pertenece a otra cuenta.');
+        return {
+          serviceOrderId: existing.id,
+          paymentId: existing.providerPaymentId,
+          status: existing.paymentStatus.toLowerCase(),
+          totalCents: existing.agreedPriceCents,
+        };
+      }
+    }
     const sellerAccessToken = await this.mercadoPagoAccessToken(order.producerId);
+    if (idempotencyKey)
+      await this.prisma.serviceOrder.update({
+        where: { id: order.id },
+        data: { idempotencyKey },
+      });
     const externalReference = `service_${randomUUID()}`;
-    const feePercent = Math.max(0, Math.min(100, this.config.get<number>('mercadopago.marketplaceFeePercent') ?? 10));
+    const feePercent = Math.max(
+      0,
+      Math.min(100, this.config.get<number>('mercadopago.marketplaceFeePercent') ?? 10),
+    );
     const marketplaceFeeCents = Math.round((order.agreedPriceCents * feePercent) / 100);
     try {
       const response = await this.mercadoPagoPayment(sellerAccessToken).create({
@@ -591,16 +797,35 @@ export class PaymentsService {
           payer: { email: dto.buyerEmail.trim().toLowerCase() },
           application_fee: marketplaceFeeCents / 100,
           external_reference: externalReference,
-          ...(this.config.get<string>('mercadopago.webhookUrl') ? { notification_url: this.config.get<string>('mercadopago.webhookUrl') } : {}),
+          ...(this.config.get<string>('mercadopago.webhookUrl')
+            ? { notification_url: this.config.get<string>('mercadopago.webhookUrl') }
+            : {}),
           metadata: { serviceOrderId: order.id, offeringId: order.offeringId },
         },
-        requestOptions: { idempotencyKey: externalReference },
+        requestOptions: { idempotencyKey: idempotencyKey ?? externalReference },
       });
       const paymentStatus = this.mapPaymentStatus(response.status);
-      await this.prisma.serviceOrder.update({ where: { id: order.id }, data: { providerPaymentId: response.id?.toString(), paymentStatus, status: paymentStatus === PaymentStatus.APPROVED ? ServiceOrderStatus.ACCEPTED : order.status } });
-      return { serviceOrderId: order.id, paymentId: response.id?.toString() ?? null, status: response.status ?? 'pending', statusDetail: response.status_detail ?? null, totalCents: order.agreedPriceCents };
+      await this.prisma.serviceOrder.update({
+        where: { id: order.id },
+        data: {
+          providerPaymentId: response.id?.toString(),
+          paymentStatus,
+          status:
+            paymentStatus === PaymentStatus.APPROVED ? ServiceOrderStatus.ACCEPTED : order.status,
+        },
+      });
+      return {
+        serviceOrderId: order.id,
+        paymentId: response.id?.toString() ?? null,
+        status: response.status ?? 'pending',
+        statusDetail: response.status_detail ?? null,
+        totalCents: order.agreedPriceCents,
+      };
     } catch (error) {
-      await this.prisma.serviceOrder.update({ where: { id: order.id }, data: { paymentStatus: PaymentStatus.CANCELLED } });
+      await this.prisma.serviceOrder.update({
+        where: { id: order.id },
+        data: { paymentStatus: PaymentStatus.CANCELLED },
+      });
       if (error instanceof BadRequestException) throw error;
       throw new BadRequestException('Mercado Pago no pudo procesar el pago del servicio.');
     }
@@ -608,27 +833,64 @@ export class PaymentsService {
 
   async quoteMercadoPagoPayment(dto: QuotePaymentDto) {
     if (dto.digitalProductId) {
-      const product = await this.prisma.digitalProduct.findFirst({ where: { id: dto.digitalProductId, status: DigitalProductStatus.PUBLISHED, visibility: { in: [DigitalProductVisibility.PUBLIC, DigitalProductVisibility.UNLISTED] }, OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }], owner: { isActive: true, role: UserRole.PRODUCER } } });
+      const product = await this.prisma.digitalProduct.findFirst({
+        where: {
+          id: dto.digitalProductId,
+          status: DigitalProductStatus.PUBLISHED,
+          visibility: { in: [DigitalProductVisibility.PUBLIC, DigitalProductVisibility.UNLISTED] },
+          OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
+          owner: { isActive: true, role: UserRole.PRODUCER },
+        },
+      });
       if (!product) throw new BadRequestException('El sound kit no está disponible.');
-      const license = await this.prisma.digitalProductLicense.findFirst({ where: { id: dto.digitalProductLicenseId, productId: product.id, enabled: true } }) ?? await this.prisma.digitalProductLicense.findFirst({ where: { productId: product.id, enabled: true }, orderBy: { sortOrder: 'asc' } });
+      const license =
+        (await this.prisma.digitalProductLicense.findFirst({
+          where: { id: dto.digitalProductLicenseId, productId: product.id, enabled: true },
+        })) ??
+        (await this.prisma.digitalProductLicense.findFirst({
+          where: { productId: product.id, enabled: true },
+          orderBy: { sortOrder: 'asc' },
+        }));
       if (!license) throw new BadRequestException('El sound kit no tiene una licencia disponible.');
-      return { subtotalCents: license.priceCents, discountCents: 0, totalCents: license.priceCents, referralApplied: false, itemCount: 1, digitalProductLicenseId: license.id };
+      return {
+        subtotalCents: license.priceCents,
+        discountCents: 0,
+        totalCents: license.priceCents,
+        referralApplied: false,
+        itemCount: 1,
+        digitalProductLicenseId: license.id,
+      };
     }
     const hasCart = Boolean(dto.items?.length);
-    const selectionCount = [Boolean(dto.beatId), Boolean(dto.bundleId), hasCart].filter(Boolean).length;
-    if (selectionCount === 0) throw new BadRequestException('Seleccioná un beat, un paquete o artículos del carrito.');
-    if (selectionCount > 1) throw new BadRequestException('No se puede combinar beat, paquete y carrito.');
+    const selectionCount = [Boolean(dto.beatId), Boolean(dto.bundleId), hasCart].filter(
+      Boolean,
+    ).length;
+    if (selectionCount === 0)
+      throw new BadRequestException('Seleccioná un beat, un paquete o artículos del carrito.');
+    if (selectionCount > 1)
+      throw new BadRequestException('No se puede combinar beat, paquete y carrito.');
     let ownerId: string;
     let subtotalCents: number;
     let beatIds: string[];
     if (dto.bundleId) {
-      const bundle = await this.prisma.producerBundle.findFirst({ where: { id: dto.bundleId, active: true, OR: [{ startsAt: null }, { startsAt: { lte: new Date() } }], AND: [{ OR: [{ expiresAt: null }, { expiresAt: { gte: new Date() } }] }] }, include: { items: { select: { beatId: true } } } });
+      const bundle = await this.prisma.producerBundle.findFirst({
+        where: {
+          id: dto.bundleId,
+          active: true,
+          OR: [{ startsAt: null }, { startsAt: { lte: new Date() } }],
+          AND: [{ OR: [{ expiresAt: null }, { expiresAt: { gte: new Date() } }] }],
+        },
+        include: { items: { select: { beatId: true } } },
+      });
       if (!bundle) throw new BadRequestException('El paquete no está disponible.');
-      ownerId = bundle.ownerId; subtotalCents = bundle.priceCents; beatIds = bundle.items.map((item) => item.beatId);
+      ownerId = bundle.ownerId;
+      subtotalCents = bundle.priceCents;
+      beatIds = bundle.items.map((item) => item.beatId);
     } else if (hasCart) {
       const cartItems = dto.items!;
       const uniqueKeys = new Set(cartItems.map((item) => `${item.beatId}:${item.licenseId}`));
-      if (uniqueKeys.size !== cartItems.length) throw new BadRequestException('El carrito contiene artículos repetidos.');
+      if (uniqueKeys.size !== cartItems.length)
+        throw new BadRequestException('El carrito contiene artículos repetidos.');
       const beats = await this.prisma.beat.findMany({
         where: {
           id: { in: cartItems.map((item) => item.beatId) },
@@ -637,23 +899,34 @@ export class PaymentsService {
         },
         include: { owner: { select: { id: true } }, licenses: { where: { enabled: true } } },
       });
-      if (beats.length !== cartItems.length) throw new BadRequestException('Uno de los beats del carrito ya no está disponible.');
+      if (beats.length !== cartItems.length)
+        throw new BadRequestException('Uno de los beats del carrito ya no está disponible.');
       const owners = new Set(beats.map((beat) => beat.owner.id));
-      if (owners.size !== 1) throw new BadRequestException('Por ahora el carrito debe contener beats del mismo productor.');
+      if (owners.size !== 1)
+        throw new BadRequestException(
+          'Por ahora el carrito debe contener beats del mismo productor.',
+        );
       ownerId = beats[0].owner.id;
       const selectedLines = cartItems.map((item) => {
         const beat = beats.find((candidate) => candidate.id === item.beatId);
         const license = beat?.licenses.find((candidate) => candidate.id === item.licenseId);
-        if (!beat || !license) throw new BadRequestException('Una licencia del carrito ya no está disponible.');
+        if (!beat || !license)
+          throw new BadRequestException('Una licencia del carrito ya no está disponible.');
         return { beatId: beat.id, priceCents: license.priceCents };
       });
       beatIds = selectedLines.map((line) => line.beatId);
       subtotalCents = selectedLines.reduce((sum, line) => sum + line.priceCents, 0);
     } else {
       if (!dto.licenseId) throw new BadRequestException('Seleccioná una licencia.');
-      const license = await this.prisma.beatLicense.findFirst({ where: { id: dto.licenseId, beatId: dto.beatId, enabled: true }, include: { beat: { select: { ownerId: true, status: true } } } });
-      if (!license || license.beat.status !== BeatStatus.PUBLISHED) throw new BadRequestException('El beat o la licencia no están disponibles.');
-      ownerId = license.beat.ownerId; subtotalCents = license.priceCents; beatIds = [dto.beatId!];
+      const license = await this.prisma.beatLicense.findFirst({
+        where: { id: dto.licenseId, beatId: dto.beatId, enabled: true },
+        include: { beat: { select: { ownerId: true, status: true } } },
+      });
+      if (!license || license.beat.status !== BeatStatus.PUBLISHED)
+        throw new BadRequestException('El beat o la licencia no están disponibles.');
+      ownerId = license.beat.ownerId;
+      subtotalCents = license.priceCents;
+      beatIds = [dto.beatId!];
     }
     const promotion = await this.resolveCoupon(ownerId, dto.couponCode, subtotalCents, beatIds);
     const referral = await this.resolveReferralCode(dto.referralCode, undefined, undefined);
@@ -666,7 +939,12 @@ export class PaymentsService {
     };
   }
 
-  async createSubscriptionPayment(userId: string, dto: CreateSubscriptionPaymentDto) {
+  async createSubscriptionPayment(
+    userId: string,
+    dto: CreateSubscriptionPaymentDto,
+    idempotencyKey?: string,
+  ) {
+    idempotencyKey = this.normalizeIdempotencyKey(idempotencyKey);
     const producer = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { email: true, role: true, isActive: true },
@@ -674,13 +952,23 @@ export class PaymentsService {
     if (!producer || producer.role !== UserRole.PRODUCER || !producer.isActive)
       throw new ForbiddenException('Solo los productores activos pueden contratar el plan.');
     const subscription = await this.subscriptions.ensureForProducer(userId);
+    const requestedPlan = dto.plan ?? subscription.plan;
     const status = await this.subscriptions.getStatus(userId);
-    if (status.isActive) throw new BadRequestException('Tu plan mensual ya está activo.');
+    if (status.isActive && subscription.plan === requestedPlan)
+      throw new BadRequestException('Tu plan ya está activo.');
     const platformAccessToken = this.config.get<string>('mercadopago.accessToken');
     if (!platformAccessToken)
       throw new ServiceUnavailableException(
         'Mercado Pago todavía no está configurado para cobrar suscripciones.',
       );
+    const selectedSubscription = await this.subscriptions.preparePlan(userId, requestedPlan);
+    if (idempotencyKey) {
+      const existing = await this.prisma.authIdempotency.findUnique({
+        where: { key: idempotencyKey },
+      });
+      if (existing)
+        return { paymentId: null, status: 'pending', statusDetail: 'idempotent-replay' };
+    }
     const externalReference = `subscription_${subscription.id}_${randomUUID()
       .replace(/-/g, '')
       .slice(0, 12)}`;
@@ -689,9 +977,12 @@ export class PaymentsService {
     try {
       const response = await paymentClient.create({
         body: {
-          transaction_amount: subscription.monthlyPriceCents / 100,
-          currency_id: subscription.currency,
-          description: 'Mundo Sonoro · Plan mensual de productor',
+          transaction_amount: selectedSubscription.monthlyPriceCents / 100,
+          currency_id: selectedSubscription.currency,
+          description:
+            requestedPlan === ProducerPlan.PRO
+              ? 'Mundo Sonoro · Plan Pro de productor'
+              : 'Mundo Sonoro · Plan mensual de productor',
           token: dto.token,
           installments: dto.installments,
           payment_method_id: dto.paymentMethodId,
@@ -701,9 +992,9 @@ export class PaymentsService {
           ...(this.config.get<string>('mercadopago.webhookUrl')
             ? { notification_url: this.config.get<string>('mercadopago.webhookUrl') }
             : {}),
-          metadata: { subscriptionId: subscription.id, userId },
+          metadata: { subscriptionId: subscription.id, userId, plan: requestedPlan },
         } as never,
-        requestOptions: { idempotencyKey: externalReference },
+        requestOptions: { idempotencyKey: idempotencyKey ?? externalReference },
       });
       const providerPaymentId = response.id?.toString() ?? externalReference;
       const paymentStatus = this.mapPaymentStatus(response.status);
@@ -721,6 +1012,15 @@ export class PaymentsService {
           response.status ?? 'pending',
           this.jsonValue(response),
         );
+      if (idempotencyKey)
+        await this.prisma.authIdempotency.create({
+          data: {
+            key: idempotencyKey,
+            userId,
+            resourceType: 'subscription_payment',
+            resourceId: subscription.id,
+          },
+        });
       return {
         paymentId: response.id?.toString() ?? null,
         status: response.status ?? 'pending',
@@ -732,7 +1032,12 @@ export class PaymentsService {
     }
   }
 
-  async createSubscriptionOrder(userId: string) {
+  async createSubscriptionOrder(
+    userId: string,
+    dto: CreateSubscriptionOrderDto = {},
+    idempotencyKey?: string,
+  ) {
+    idempotencyKey = this.normalizeIdempotencyKey(idempotencyKey);
     const producer = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { email: true, role: true, isActive: true },
@@ -741,14 +1046,23 @@ export class PaymentsService {
       throw new ForbiddenException('Solo los productores activos pueden contratar el plan.');
 
     const subscription = await this.subscriptions.ensureForProducer(userId);
+    const requestedPlan = dto.plan ?? subscription.plan;
     const status = await this.subscriptions.getStatus(userId);
-    if (status.isActive) throw new BadRequestException('Tu plan mensual ya está activo.');
-
+    if (status.isActive && subscription.plan === requestedPlan)
+      throw new BadRequestException('Tu plan ya está activo.');
     const accessToken = this.config.get<string>('mercadopago.accessToken');
     if (!accessToken)
       throw new ServiceUnavailableException(
         'Mercado Pago todavía no está configurado para cobrar suscripciones.',
       );
+    const selectedSubscription = await this.subscriptions.preparePlan(userId, requestedPlan);
+    if (idempotencyKey) {
+      const existing = await this.prisma.authIdempotency.findUnique({
+        where: { key: idempotencyKey },
+      });
+      if (existing)
+        return { orderId: null, checkoutUrl: null, status: 'pending', idempotentReplay: true };
+    }
 
     const externalReference = `subscription_${subscription.id}_${randomUUID()
       .replace(/-/g, '')
@@ -767,17 +1081,27 @@ export class PaymentsService {
           type: 'online',
           processing_mode: 'manual',
           capture_mode: 'automatic',
-          total_amount: (subscription.monthlyPriceCents / 100).toFixed(2),
-          currency: subscription.currency,
-          description: 'Mundo Sonoro · Plan mensual de productor',
+          total_amount: (selectedSubscription.monthlyPriceCents / 100).toFixed(2),
+          currency: selectedSubscription.currency,
+          description:
+            requestedPlan === ProducerPlan.PRO
+              ? 'Mundo Sonoro · Plan Pro de productor'
+              : 'Mundo Sonoro · Plan mensual de productor',
           items: [
             {
-              title: 'Mundo Sonoro · Plan mensual de productor',
-              description: 'Subidas ilimitadas de beats durante un mes.',
+              title:
+                requestedPlan === ProducerPlan.PRO
+                  ? 'Mundo Sonoro · Plan Pro de productor'
+                  : 'Mundo Sonoro · Plan mensual de productor',
+              description:
+                requestedPlan === ProducerPlan.PRO
+                  ? 'Subidas ilimitadas y landing propia durante un mes.'
+                  : 'Subidas ilimitadas de beats durante un mes.',
               category_id: 'digital_goods',
               quantity: 1,
-              unit_price: (subscription.monthlyPriceCents / 100).toFixed(2),
-              external_code: 'producer-monthly',
+              unit_price: (selectedSubscription.monthlyPriceCents / 100).toFixed(2),
+              external_code:
+                requestedPlan === ProducerPlan.PRO ? 'producer-pro' : 'producer-monthly',
               type: 'digital',
             },
           ],
@@ -794,7 +1118,7 @@ export class PaymentsService {
             payment_method: { max_installments: 1 },
           },
         },
-        requestOptions: { idempotencyKey: externalReference },
+        requestOptions: { idempotencyKey: idempotencyKey ?? externalReference },
       });
 
       const orderId = response.id?.toString() ?? null;
@@ -808,6 +1132,15 @@ export class PaymentsService {
         externalReference,
         this.jsonValue(response),
       );
+      if (idempotencyKey)
+        await this.prisma.authIdempotency.create({
+          data: {
+            key: idempotencyKey,
+            userId,
+            resourceType: 'subscription_order',
+            resourceId: subscription.id,
+          },
+        });
       return { orderId, checkoutUrl };
     } catch (error) {
       if (error instanceof BadRequestException) throw error;
@@ -871,13 +1204,9 @@ export class PaymentsService {
     const response = await this.mercadoPagoPayment(accessToken).get({ id: paymentId });
     let subscription = await this.subscriptions.findByProviderPaymentId(paymentId);
     if (!subscription) {
-      const externalReference = (
-        response as { external_reference?: string }
-      ).external_reference;
+      const externalReference = (response as { external_reference?: string }).external_reference;
       if (externalReference)
-        subscription = await this.subscriptions.findByProviderExternalReference(
-          externalReference,
-        );
+        subscription = await this.subscriptions.findByProviderExternalReference(externalReference);
     }
     if (!subscription || subscription.userId !== userId)
       throw new ForbiddenException('El pago no pertenece a esta cuenta.');
@@ -905,7 +1234,13 @@ export class PaymentsService {
     };
   }
 
-  async processMercadoPagoWebhook(payload: MercadoPagoWebhook, query: MercadoPagoWebhook) {
+  async processMercadoPagoWebhook(
+    payload: MercadoPagoWebhook,
+    query: MercadoPagoWebhook,
+    signature?: string,
+    requestId?: string,
+  ) {
+    this.verifyMercadoPagoWebhookSignature(payload, query, signature, requestId);
     const rawId = payload.data?.id ?? query.data?.id;
     const eventType = payload.type ?? query.type;
     if (!rawId || (eventType && eventType !== 'payment' && eventType !== 'order'))
@@ -920,25 +1255,54 @@ export class PaymentsService {
       const sellerAccessToken = await this.mercadoPagoAccessToken(digitalPurchase.product.ownerId);
       const response = await this.mercadoPagoPayment(sellerAccessToken).get({ id: String(rawId) });
       const paymentStatus = this.mapPaymentStatus(response.status);
-      const purchaseStatus = paymentStatus === PaymentStatus.APPROVED
-        ? DigitalPurchaseStatus.PAID
-        : paymentStatus === PaymentStatus.REFUNDED || paymentStatus === PaymentStatus.CHARGED_BACK
-          ? DigitalPurchaseStatus.REFUNDED
-          : paymentStatus === PaymentStatus.REJECTED || paymentStatus === PaymentStatus.CANCELLED
-            ? DigitalPurchaseStatus.CANCELLED
-            : DigitalPurchaseStatus.PENDING;
-      await this.prisma.digitalProductPurchase.update({ where: { id: digitalPurchase.id }, data: { status: purchaseStatus } });
-      if (purchaseStatus === DigitalPurchaseStatus.PAID) await this.prisma.digitalPurchaseContract.updateMany({ where: { purchaseId: digitalPurchase.id }, data: { status: PurchaseContractStatus.ACTIVE, acceptedAt: new Date() } });
-      if (purchaseStatus === DigitalPurchaseStatus.REFUNDED || purchaseStatus === DigitalPurchaseStatus.CANCELLED) await this.prisma.digitalPurchaseContract.updateMany({ where: { purchaseId: digitalPurchase.id }, data: { status: PurchaseContractStatus.VOID } });
+      const purchaseStatus =
+        paymentStatus === PaymentStatus.APPROVED
+          ? DigitalPurchaseStatus.PAID
+          : paymentStatus === PaymentStatus.REFUNDED || paymentStatus === PaymentStatus.CHARGED_BACK
+            ? DigitalPurchaseStatus.REFUNDED
+            : paymentStatus === PaymentStatus.REJECTED || paymentStatus === PaymentStatus.CANCELLED
+              ? DigitalPurchaseStatus.CANCELLED
+              : DigitalPurchaseStatus.PENDING;
+      await this.prisma.digitalProductPurchase.update({
+        where: { id: digitalPurchase.id },
+        data: { status: purchaseStatus },
+      });
+      if (purchaseStatus === DigitalPurchaseStatus.PAID)
+        await this.prisma.digitalPurchaseContract.updateMany({
+          where: { purchaseId: digitalPurchase.id },
+          data: { status: PurchaseContractStatus.ACTIVE, acceptedAt: new Date() },
+        });
+      if (
+        purchaseStatus === DigitalPurchaseStatus.REFUNDED ||
+        purchaseStatus === DigitalPurchaseStatus.CANCELLED
+      )
+        await this.prisma.digitalPurchaseContract.updateMany({
+          where: { purchaseId: digitalPurchase.id },
+          data: { status: PurchaseContractStatus.VOID },
+        });
       return { received: true };
     }
 
-    const serviceOrder = await this.prisma.serviceOrder.findFirst({ where: { providerPaymentId: String(rawId) } });
+    const serviceOrder = await this.prisma.serviceOrder.findFirst({
+      where: { providerPaymentId: String(rawId) },
+    });
     if (serviceOrder) {
       const sellerAccessToken = await this.mercadoPagoAccessToken(serviceOrder.producerId);
       const response = await this.mercadoPagoPayment(sellerAccessToken).get({ id: String(rawId) });
       const paymentStatus = this.mapPaymentStatus(response.status);
-      await this.prisma.serviceOrder.update({ where: { id: serviceOrder.id }, data: { paymentStatus, status: paymentStatus === PaymentStatus.APPROVED ? ServiceOrderStatus.ACCEPTED : paymentStatus === PaymentStatus.REJECTED || paymentStatus === PaymentStatus.CANCELLED ? ServiceOrderStatus.CANCELLED : serviceOrder.status } });
+      await this.prisma.serviceOrder.update({
+        where: { id: serviceOrder.id },
+        data: {
+          paymentStatus,
+          status:
+            paymentStatus === PaymentStatus.APPROVED
+              ? ServiceOrderStatus.ACCEPTED
+              : paymentStatus === PaymentStatus.REJECTED ||
+                  paymentStatus === PaymentStatus.CANCELLED
+                ? ServiceOrderStatus.CANCELLED
+                : serviceOrder.status,
+        },
+      });
       return { received: true };
     }
 
@@ -954,13 +1318,11 @@ export class PaymentsService {
         subscriptionPaymentResponse = await this.mercadoPagoPayment(platformAccessToken).get({
           id: String(rawId),
         });
-        const externalReference = (
-          subscriptionPaymentResponse as { external_reference?: string }
-        ).external_reference;
+        const externalReference = (subscriptionPaymentResponse as { external_reference?: string })
+          .external_reference;
         if (externalReference)
-          subscription = await this.subscriptions.findByProviderExternalReference(
-            externalReference,
-          );
+          subscription =
+            await this.subscriptions.findByProviderExternalReference(externalReference);
       }
     }
     if (subscription) {
@@ -1011,12 +1373,16 @@ export class PaymentsService {
       }),
     ]);
     if (paymentStatus === PaymentStatus.APPROVED && !wasAlreadyPaid && order.couponId)
-      await this.prisma.coupon.update({ where: { id: order.couponId }, data: { usedCount: { increment: 1 } } });
+      await this.prisma.coupon.update({
+        where: { id: order.couponId },
+        data: { usedCount: { increment: 1 } },
+      });
     if (paymentStatus === PaymentStatus.APPROVED) {
       await this.activateContracts(order.id);
       if (!wasAlreadyPaid) await this.rewards.awardReferralForPaidOrder(order.id);
     }
-    if (paymentStatus === PaymentStatus.REFUNDED || paymentStatus === PaymentStatus.CHARGED_BACK) await this.rewards.reverseReferralForRefundedOrder(order.id);
+    if (paymentStatus === PaymentStatus.REFUNDED || paymentStatus === PaymentStatus.CHARGED_BACK)
+      await this.rewards.reverseReferralForRefundedOrder(order.id);
     return { received: true };
   }
 
@@ -1048,33 +1414,59 @@ export class PaymentsService {
     };
   }
 
-  private async resolveCoupon(ownerId: string, code: string | undefined, amountCents: number, beatIds: string[]) {
+  private async resolveCoupon(
+    ownerId: string,
+    code: string | undefined,
+    amountCents: number,
+    beatIds: string[],
+  ) {
     if (!code?.trim()) return { couponId: undefined, discountCents: 0 };
     const coupon = await this.prisma.coupon.findUnique({
       where: { ownerId_code: { ownerId, code: code.trim().toUpperCase() } },
       include: { beats: { select: { beatId: true } } },
     });
     const now = new Date();
-    if (!coupon || !coupon.active || (coupon.startsAt && coupon.startsAt > now) || (coupon.expiresAt && coupon.expiresAt < now))
+    if (
+      !coupon ||
+      !coupon.active ||
+      (coupon.startsAt && coupon.startsAt > now) ||
+      (coupon.expiresAt && coupon.expiresAt < now)
+    )
       throw new BadRequestException('El cupón no es válido o está vencido.');
     if (coupon.maxRedemptions !== null && coupon.usedCount >= coupon.maxRedemptions)
       throw new BadRequestException('El cupón alcanzó su límite de usos.');
     if (amountCents < coupon.minimumAmountCents)
-      throw new BadRequestException(`El cupón requiere un mínimo de ${(coupon.minimumAmountCents / 100).toFixed(2)}.`);
-    const eligible = coupon.beats.length === 0 || beatIds.every((beatId) => coupon.beats.some((item) => item.beatId === beatId));
-    if (!eligible) throw new BadRequestException('El cupón no aplica a todos los beats seleccionados.');
-    const discountCents = coupon.discountType === DiscountType.PERCENTAGE
-      ? Math.min(amountCents, Math.round((amountCents * coupon.discountValue) / 100))
-      : Math.min(amountCents, coupon.discountValue);
+      throw new BadRequestException(
+        `El cupón requiere un mínimo de ${(coupon.minimumAmountCents / 100).toFixed(2)}.`,
+      );
+    const eligible =
+      coupon.beats.length === 0 ||
+      beatIds.every((beatId) => coupon.beats.some((item) => item.beatId === beatId));
+    if (!eligible)
+      throw new BadRequestException('El cupón no aplica a todos los beats seleccionados.');
+    const discountCents =
+      coupon.discountType === DiscountType.PERCENTAGE
+        ? Math.min(amountCents, Math.round((amountCents * coupon.discountValue) / 100))
+        : Math.min(amountCents, coupon.discountValue);
     return { couponId: coupon.id, discountCents };
   }
 
-  private async resolveReferralCode(code: string | undefined, buyerId?: string, buyerEmail?: string) {
+  private async resolveReferralCode(
+    code: string | undefined,
+    buyerId?: string,
+    buyerEmail?: string,
+  ) {
     if (!code?.trim()) return undefined;
     const normalized = code.trim().toUpperCase();
-    const producer = await this.prisma.user.findFirst({ where: { referralCode: normalized, role: UserRole.PRODUCER, isActive: true }, select: { id: true, email: true } });
+    const producer = await this.prisma.user.findFirst({
+      where: { referralCode: normalized, role: UserRole.PRODUCER, isActive: true },
+      select: { id: true, email: true },
+    });
     if (!producer) throw new BadRequestException('El código de invitación no es válido.');
-    if (buyerId === producer.id || (buyerEmail && buyerEmail.trim().toLowerCase() === producer.email.toLowerCase()))
+    if (
+      buyerId === producer.id ||
+      (buyerEmail && buyerEmail.trim().toLowerCase() === producer.email.toLowerCase())
+    )
       throw new BadRequestException('No podés usar tu propio código de invitación.');
     return { code: normalized, producerId: producer.id };
   }
@@ -1122,38 +1514,54 @@ export class PaymentsService {
     audioAsset?: { originalName: string } | null;
   }): string[] {
     const names = beat.files?.map((file) => file.asset.originalName).filter(Boolean) ?? [];
-    return names.length > 0 ? names : beat.audioAsset?.originalName ? [beat.audioAsset.originalName] : [];
+    return names.length > 0
+      ? names
+      : beat.audioAsset?.originalName
+        ? [beat.audioAsset.originalName]
+        : [];
   }
 
-  private offerLicenseSnapshot(snapshotValue: Prisma.JsonValue, current: {
-    id: string;
-    type: BeatLicenseType;
-    name: string;
-    priceCents: number;
-    deliveryFormat: string;
-    maxStreams: number | null;
-    maxDownloads: number | null;
-    maxVideos: number | null;
-    commercialUse: boolean;
-    exclusive: boolean;
-    terms: string | null;
-    requiresCredit: boolean;
-  }) {
-    const snapshot = snapshotValue && typeof snapshotValue === 'object' && !Array.isArray(snapshotValue)
-      ? snapshotValue as Record<string, unknown>
-      : {};
+  private offerLicenseSnapshot(
+    snapshotValue: Prisma.JsonValue,
+    current: {
+      id: string;
+      type: BeatLicenseType;
+      name: string;
+      priceCents: number;
+      deliveryFormat: string;
+      maxStreams: number | null;
+      maxDownloads: number | null;
+      maxVideos: number | null;
+      commercialUse: boolean;
+      exclusive: boolean;
+      terms: string | null;
+      requiresCredit: boolean;
+    },
+  ) {
+    const snapshot =
+      snapshotValue && typeof snapshotValue === 'object' && !Array.isArray(snapshotValue)
+        ? (snapshotValue as Record<string, unknown>)
+        : {};
     return {
       id: current.id,
       name: String(snapshot.name ?? current.name),
       priceCents: Number(snapshot.priceCents ?? current.priceCents),
       deliveryFormat: String(snapshot.deliveryFormat ?? current.deliveryFormat),
-      maxStreams: typeof snapshot.maxStreams === 'number' ? snapshot.maxStreams : current.maxStreams,
-      maxDownloads: typeof snapshot.maxDownloads === 'number' ? snapshot.maxDownloads : current.maxDownloads,
+      maxStreams:
+        typeof snapshot.maxStreams === 'number' ? snapshot.maxStreams : current.maxStreams,
+      maxDownloads:
+        typeof snapshot.maxDownloads === 'number' ? snapshot.maxDownloads : current.maxDownloads,
       maxVideos: typeof snapshot.maxVideos === 'number' ? snapshot.maxVideos : current.maxVideos,
-      commercialUse: typeof snapshot.commercialUse === 'boolean' ? snapshot.commercialUse : current.commercialUse,
+      commercialUse:
+        typeof snapshot.commercialUse === 'boolean'
+          ? snapshot.commercialUse
+          : current.commercialUse,
       exclusive: typeof snapshot.exclusive === 'boolean' ? snapshot.exclusive : current.exclusive,
       terms: typeof snapshot.terms === 'string' ? snapshot.terms : current.terms,
-      requiresCredit: typeof snapshot.requiresCredit === 'boolean' ? snapshot.requiresCredit : current.requiresCredit,
+      requiresCredit:
+        typeof snapshot.requiresCredit === 'boolean'
+          ? snapshot.requiresCredit
+          : current.requiresCredit,
     };
   }
 
@@ -1164,7 +1572,8 @@ export class PaymentsService {
     installments: number,
     generatedAt: Date,
   ): string {
-    const limit = (value: number | null) => value === null ? 'Sin límite configurado' : value.toLocaleString('es-AR');
+    const limit = (value: number | null) =>
+      value === null ? 'Sin límite configurado' : value.toLocaleString('es-AR');
     return [
       'CONTRATO DE LICENCIA DE BEAT — MUNDO SONORO',
       `Beat: ${line.title}`,
@@ -1182,7 +1591,9 @@ export class PaymentsService {
       `Requiere crédito: ${line.requiresCredit ? 'Sí' : 'No'}`,
       '',
       'ARCHIVOS ENTREGADOS:',
-      ...(line.fileNames.length > 0 ? line.fileNames.map((fileName) => `- ${fileName}`) : ['- No hay archivos publicados al momento de generar el contrato.']),
+      ...(line.fileNames.length > 0
+        ? line.fileNames.map((fileName) => `- ${fileName}`)
+        : ['- No hay archivos publicados al momento de generar el contrato.']),
       '',
       'DERECHOS SOBRE EL MASTER:',
       `- El alcance sobre el master/instrumental se rige por esta licencia: ${line.exclusive ? 'licencia exclusiva' : 'licencia no exclusiva'}.`,
@@ -1226,6 +1637,48 @@ export class PaymentsService {
     return createHash('sha256').update(value).digest('hex');
   }
 
+  private normalizeIdempotencyKey(value?: string): string | undefined {
+    const normalized = value?.trim();
+    if (!normalized) return undefined;
+    if (normalized.length < 8 || normalized.length > 128)
+      throw new BadRequestException(
+        'La clave de idempotencia debe tener entre 8 y 128 caracteres.',
+      );
+    return normalized;
+  }
+
+  private verifyMercadoPagoWebhookSignature(
+    payload: MercadoPagoWebhook,
+    query: MercadoPagoWebhook,
+    signature?: string,
+    requestId?: string,
+  ): void {
+    const secret = this.config.get<string>('mercadopago.webhookSecret');
+    if (!secret)
+      throw new ServiceUnavailableException('El webhook de Mercado Pago no está configurado.');
+    if (!signature || !requestId) throw new UnauthorizedException('Firma de webhook ausente.');
+    const signatureValues = Object.fromEntries(
+      signature.split(',').map((part) => {
+        const [key, ...value] = part.trim().split('=');
+        return [key, value.join('=')];
+      }),
+    );
+    const timestamp = signatureValues.ts;
+    const receivedHash = signatureValues.v1;
+    const rawId = payload.data?.id ?? query.data?.id;
+    if (!timestamp || !receivedHash || !rawId)
+      throw new UnauthorizedException('Firma de webhook inválida.');
+    const manifest = `id:${rawId};request-id:${requestId};ts:${timestamp};`;
+    const expectedHash = createHmac('sha256', secret).update(manifest).digest('hex');
+    const expected = Buffer.from(expectedHash, 'hex');
+    const received = Buffer.from(receivedHash, 'hex');
+    if (expected.length !== received.length || !timingSafeEqual(expected, received))
+      throw new UnauthorizedException('Firma de webhook inválida.');
+    const timestampMs = Number(timestamp) * 1000;
+    if (!Number.isFinite(timestampMs) || Math.abs(Date.now() - timestampMs) > 5 * 60 * 1000)
+      throw new UnauthorizedException('La firma de webhook expiró.');
+  }
+
   private matchesPurchaseAccessToken(hash: string | null, value?: string): boolean {
     if (!hash || !value) return false;
     const expected = Buffer.from(hash, 'utf8');
@@ -1244,9 +1697,7 @@ export class PaymentsService {
   private mercadoPagoOrder(accessToken: string) {
     if (!accessToken)
       throw new ServiceUnavailableException('Mercado Pago todavía no está configurado.');
-    return new MercadoPagoOrder(
-      new MercadoPagoConfig({ accessToken, options: { timeout: 8000 } }),
-    );
+    return new MercadoPagoOrder(new MercadoPagoConfig({ accessToken, options: { timeout: 8000 } }));
   }
 
   private async processMercadoPagoOrderWebhook(orderId: string) {
@@ -1405,9 +1856,36 @@ export class PaymentsService {
     }
   }
 
-  private digitalProductContract(product: any, license: any, collaborators: any[], buyerEmail: string, purchaseId?: string) {
+  private digitalProductContract(
+    product: { title: string; soundCount: number },
+    license: {
+      name: string;
+      kind: SoundKitLicenseKind;
+      priceCents: number;
+      commercialUse: boolean;
+      deliveryFormat: string;
+      requiresCredit: boolean;
+      futureParticipation: boolean;
+      profitShareBps: number;
+      publishingShareBps: number;
+      terms: string | null;
+    },
+    collaborators: Array<{
+      name: string;
+      role: string | null;
+      profitShareBps: number;
+      publishingShareBps: number;
+    }>,
+    buyerEmail: string,
+    purchaseId?: string,
+  ) {
     const collaboratorLines = collaborators.length
-      ? collaborators.map((item) => `- ${item.name}${item.role ? ` (${item.role})` : ''}: profit share ${item.profitShareBps / 100}% · publishing share ${item.publishingShareBps / 100}%.`).join('\n')
+      ? collaborators
+          .map(
+            (item) =>
+              `- ${item.name}${item.role ? ` (${item.role})` : ''}: profit share ${item.profitShareBps / 100}% · publishing share ${item.publishingShareBps / 100}%.`,
+          )
+          .join('\n')
       : '- El productor titular declara no haber informado colaboradores adicionales.';
     return [
       'CONTRATO DE LICENCIA DE SOUND KIT — MUNDO SONORO',

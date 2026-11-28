@@ -1,11 +1,14 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { BeatLicenseType, LicensePreset, LicensePresetItem } from '@prisma/client';
+import { BeatLicenseType, LicensePreset, LicensePresetItem, UserRole } from '@prisma/client';
+import { ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
+import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import {
   CreateLicensePresetDto,
   LicensePresetItemDto,
   UpdateLicensePresetDto,
 } from './dto/license-preset.dto';
+import { UpdateProducerLandingDto } from './dto/update-producer-landing.dto';
 
 type PresetWithItems = LicensePreset & { items: LicensePresetItem[] };
 
@@ -66,7 +69,76 @@ const DEFAULT_ITEMS: LicensePresetItemDto[] = [
 
 @Injectable()
 export class SettingsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly subscriptions: SubscriptionsService,
+  ) {}
+
+  async getProducerLanding(userId: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { role: true },
+    });
+    if (!user || user.role !== UserRole.PRODUCER)
+      throw new ForbiddenException('Solo los productores pueden configurar una landing.');
+    const subscription = await this.subscriptions.getStatus(userId);
+    const landing = await this.prisma.producerLanding.findUnique({ where: { userId } });
+    return {
+      canCustomize: subscription.canUseProStorefront,
+      plan: subscription.plan,
+      subscriptionPlan: subscription.subscriptionPlan,
+      public: landing ?? this.defaultLanding(),
+    };
+  }
+
+  async updateProducerLanding(userId: string, dto: UpdateProducerLandingDto) {
+    const subscription = await this.subscriptions.getStatus(userId);
+    if (!subscription.canUseProStorefront)
+      throw new ForbiddenException('La landing propia requiere el Plan Pro activo.');
+    const landing = await this.prisma.producerLanding.upsert({
+      where: { userId },
+      create: { userId, ...this.landingData(dto) },
+      update: this.landingData(dto),
+    });
+    return {
+      canCustomize: true,
+      plan: subscription.plan,
+      subscriptionPlan: subscription.subscriptionPlan,
+      public: landing,
+    };
+  }
+
+  private defaultLanding() {
+    return {
+      enabled: true,
+      heroTitle: null,
+      heroSubtitle: null,
+      logoUrl: null,
+      coverUrl: null,
+      primaryColor: '#d8fa6d',
+      secondaryColor: '#ff846c',
+      seoTitle: null,
+      seoDescription: null,
+    };
+  }
+
+  private landingData(dto: UpdateProducerLandingDto) {
+    return {
+      ...(dto.enabled !== undefined ? { enabled: dto.enabled } : {}),
+      ...(dto.heroTitle !== undefined ? { heroTitle: dto.heroTitle.trim() || null } : {}),
+      ...(dto.heroSubtitle !== undefined ? { heroSubtitle: dto.heroSubtitle.trim() || null } : {}),
+      ...(dto.logoUrl !== undefined ? { logoUrl: dto.logoUrl.trim() || null } : {}),
+      ...(dto.coverUrl !== undefined ? { coverUrl: dto.coverUrl.trim() || null } : {}),
+      ...(dto.primaryColor !== undefined ? { primaryColor: dto.primaryColor.toLowerCase() } : {}),
+      ...(dto.secondaryColor !== undefined
+        ? { secondaryColor: dto.secondaryColor.toLowerCase() }
+        : {}),
+      ...(dto.seoTitle !== undefined ? { seoTitle: dto.seoTitle.trim() || null } : {}),
+      ...(dto.seoDescription !== undefined
+        ? { seoDescription: dto.seoDescription.trim() || null }
+        : {}),
+    };
+  }
 
   async listPresets(ownerId: string) {
     let presets = await this.prisma.licensePreset.findMany({

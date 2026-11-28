@@ -71,9 +71,16 @@ export class PurchasesController {
     @Query('accessToken') queryToken: string | undefined,
     @Res() response: Response,
   ) {
-    const pdf = await this.purchases.getContractsPdf(id, request.user?.id, headerToken ?? queryToken);
+    const pdf = await this.purchases.getContractsPdf(
+      id,
+      request.user?.id,
+      headerToken ?? queryToken,
+    );
     response.setHeader('Content-Type', 'application/pdf');
-    response.setHeader('Content-Disposition', `attachment; filename="mundo-sonoro-contratos-${id.slice(0, 8)}.pdf"`);
+    response.setHeader(
+      'Content-Disposition',
+      `attachment; filename="mundo-sonoro-contratos-${id.slice(0, 8)}.pdf"`,
+    );
     return response.send(Buffer.from(pdf));
   }
 
@@ -86,7 +93,12 @@ export class PurchasesController {
     @Headers('x-purchase-access-token') headerToken?: string,
     @Query('accessToken') queryToken?: string,
   ) {
-    return this.purchases.acceptContract(id, contractId, request.user?.id, headerToken ?? queryToken);
+    return this.purchases.acceptContract(
+      id,
+      contractId,
+      request.user?.id,
+      headerToken ?? queryToken,
+    );
   }
 
   @Get('producer/orders/:id/contracts')

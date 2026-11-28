@@ -98,7 +98,12 @@ export class FilesService {
       throw new BadRequestException('El archivo supera el límite de 1 GB.');
     }
 
-    const folder = kind === FileAssetKind.IMAGE ? 'images' : kind === FileAssetKind.AUDIO ? 'audio' : 'downloads';
+    const folder =
+      kind === FileAssetKind.IMAGE
+        ? 'images'
+        : kind === FileAssetKind.AUDIO
+          ? 'audio'
+          : 'downloads';
     const objectKey = `${folder}/${ownerId}/${randomUUID()}.${extension}`;
     const asset = await this.prisma.fileAsset.create({
       data: {

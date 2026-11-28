@@ -17,6 +17,7 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import type { AuthenticatedRequest } from '../../common/guards/session.guard';
 import { CreateMercadoPagoPaymentDto } from './dto/create-mercadopago-payment.dto';
 import { CreateSubscriptionPaymentDto } from './dto/create-subscription-payment.dto';
+import { CreateSubscriptionOrderDto } from './dto/create-subscription-order.dto';
 import { QuotePaymentDto } from './dto/quote-payment.dto';
 import { PaymentsService } from './payments.service';
 
@@ -74,8 +75,9 @@ export class PaymentsController {
   createMercadoPagoPayment(
     @Req() request: AuthenticatedRequest,
     @Body() dto: CreateMercadoPagoPaymentDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.payments.createMercadoPagoPayment(dto, request.user?.id);
+    return this.payments.createMercadoPagoPayment(dto, request.user?.id, idempotencyKey);
   }
 
   @Post('mercadopago/subscription')
@@ -83,14 +85,19 @@ export class PaymentsController {
   createSubscriptionPayment(
     @Req() request: AuthenticatedRequest,
     @Body() dto: CreateSubscriptionPaymentDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.payments.createSubscriptionPayment(request.user!.id, dto);
+    return this.payments.createSubscriptionPayment(request.user!.id, dto, idempotencyKey);
   }
 
   @Post('mercadopago/subscription-order')
   @Roles(UserRole.PRODUCER)
-  createSubscriptionOrder(@Req() request: AuthenticatedRequest) {
-    return this.payments.createSubscriptionOrder(request.user!.id);
+  createSubscriptionOrder(
+    @Req() request: AuthenticatedRequest,
+    @Body() dto: CreateSubscriptionOrderDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.payments.createSubscriptionOrder(request.user!.id, dto, idempotencyKey);
   }
 
   @Get('mercadopago/subscription/sync')
@@ -104,10 +111,7 @@ export class PaymentsController {
 
   @Get('mercadopago/subscription/order-sync')
   @Roles(UserRole.PRODUCER)
-  syncSubscriptionOrder(
-    @Req() request: AuthenticatedRequest,
-    @Query('orderId') orderId: string,
-  ) {
+  syncSubscriptionOrder(@Req() request: AuthenticatedRequest, @Query('orderId') orderId: string) {
     return this.payments.syncSubscriptionOrder(request.user!.id, orderId);
   }
 
@@ -116,8 +120,10 @@ export class PaymentsController {
   processMercadoPagoWebhook(
     @Body() body: Record<string, unknown>,
     @Query() query: Record<string, unknown>,
+    @Headers('x-signature') signature?: string,
+    @Headers('x-request-id') requestId?: string,
   ) {
-    return this.payments.processMercadoPagoWebhook(body, query);
+    return this.payments.processMercadoPagoWebhook(body, query, signature, requestId);
   }
 
   @Public()

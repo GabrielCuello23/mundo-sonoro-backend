@@ -31,13 +31,21 @@ export class NegotiationsController {
 
   @Post(':id/respond')
   @Roles(UserRole.BUYER, UserRole.PRODUCER)
-  respond(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() dto: RespondOfferDto) {
+  respond(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: RespondOfferDto,
+  ) {
     return this.offers.respondToOffer(request.user!.id, id, dto);
   }
 
   @Post(':id/messages')
   @Roles(UserRole.BUYER, UserRole.PRODUCER)
-  message(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() dto: CreateOfferMessageDto) {
+  message(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: CreateOfferMessageDto,
+  ) {
     return this.offers.addOfferMessage(request.user!.id, id, dto);
   }
 }

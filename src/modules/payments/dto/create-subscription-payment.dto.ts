@@ -1,6 +1,11 @@
-import { IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { ProducerPlan } from '@prisma/client';
+import { IsEnum, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
 
 export class CreateSubscriptionPaymentDto {
+  @IsOptional()
+  @IsEnum(ProducerPlan)
+  plan?: ProducerPlan;
+
   @IsString()
   token!: string;
 

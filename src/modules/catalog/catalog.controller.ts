@@ -103,7 +103,10 @@ export class PublicProducerController {
   @Public()
   @Post(':handle/favorite')
   toggleFavorite(@Req() request: AuthenticatedRequest, @Param('handle') handle: string) {
-    if (!request.user) throw new UnauthorizedException('Registrate o iniciá sesión para guardar productores favoritos.');
+    if (!request.user)
+      throw new UnauthorizedException(
+        'Registrate o iniciá sesión para guardar productores favoritos.',
+      );
     return this.catalog.toggleProducerFavorite(handle, request.user.id);
   }
 }
@@ -120,16 +123,17 @@ export class PublicCatalogController {
 
   @Public()
   @Post('beats/:id/like')
-  toggleLike(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() dto: ToggleBeatLikeDto) {
+  toggleLike(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: ToggleBeatLikeDto,
+  ) {
     return this.catalog.toggleLike(id, dto.visitorId, request.user?.id);
   }
 
   @Public()
   @Post('beats/:id/events')
-  trackEvent(
-    @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() dto: TrackBeatEventDto,
-  ) {
+  trackEvent(@Param('id', new ParseUUIDPipe()) id: string, @Body() dto: TrackBeatEventDto) {
     return this.catalog.trackEvent(id, dto);
   }
 

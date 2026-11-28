@@ -47,7 +47,12 @@ export class UsersService {
     if (!existing) throw new NotFoundException('Usuario no encontrado.');
     const user = await this.prisma.user.update({
       where: { id: userId },
-      data: { role, ...(role === UserRole.PRODUCER && !existing.referralCode ? { referralCode: createReferralCode() } : {}) },
+      data: {
+        role,
+        ...(role === UserRole.PRODUCER && !existing.referralCode
+          ? { referralCode: createReferralCode() }
+          : {}),
+      },
       select: {
         id: true,
         email: true,
@@ -259,7 +264,15 @@ export class UsersService {
           ? { paypalEmail: dto.paypalEmail.trim().toLowerCase() || null }
           : {}),
         ...(dto.avatarAssetId !== undefined ? { avatarAssetId: dto.avatarAssetId } : {}),
-        ...(dto.musicPreferences !== undefined ? { musicPreferences: [...new Set(dto.musicPreferences.map((preference) => preference.trim()).filter(Boolean))].slice(0, 12) } : {}),
+        ...(dto.musicPreferences !== undefined
+          ? {
+              musicPreferences: [
+                ...new Set(
+                  dto.musicPreferences.map((preference) => preference.trim()).filter(Boolean),
+                ),
+              ].slice(0, 12),
+            }
+          : {}),
         ...(dto.surpriseMe !== undefined ? { surpriseMe: dto.surpriseMe } : {}),
       },
       select: {

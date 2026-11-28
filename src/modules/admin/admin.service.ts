@@ -8,17 +8,44 @@ export class AdminService {
 
   async getBuyerDashboard(userId: string) {
     const [user, likedBeats, favoriteProducers] = await Promise.all([
-      this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, displayName: true, email: true, createdAt: true } }),
+      this.prisma.user.findUnique({
+        where: { id: userId },
+        select: { id: true, displayName: true, email: true, createdAt: true },
+      }),
       this.prisma.beatLike.findMany({
         where: { userId },
         orderBy: { createdAt: 'desc' },
         take: 100,
-        include: { beat: { select: { id: true, title: true, genre: true, mood: true, bpm: true, createdAt: true, owner: { select: { username: true, displayName: true } }, _count: { select: { likes: true } } } } },
+        include: {
+          beat: {
+            select: {
+              id: true,
+              title: true,
+              genre: true,
+              mood: true,
+              bpm: true,
+              createdAt: true,
+              owner: { select: { username: true, displayName: true } },
+              _count: { select: { likes: true } },
+            },
+          },
+        },
       }),
       this.prisma.producerFavorite.findMany({
         where: { userId },
         orderBy: { createdAt: 'desc' },
-        include: { producer: { select: { id: true, username: true, displayName: true, storeName: true, avatarAsset: true, _count: { select: { beats: { where: { status: 'PUBLISHED' } } } } } } },
+        include: {
+          producer: {
+            select: {
+              id: true,
+              username: true,
+              displayName: true,
+              storeName: true,
+              avatarAsset: true,
+              _count: { select: { beats: { where: { status: 'PUBLISHED' } } } },
+            },
+          },
+        },
       }),
     ]);
     if (!user) return null;
@@ -28,12 +55,21 @@ export class AdminService {
       likedBeats: likedBeats.map((like) => ({
         id: like.id,
         likedAt: like.createdAt.toISOString(),
-        beat: { ...like.beat, createdAt: like.beat.createdAt.toISOString(), likeCount: like.beat._count.likes, owner: like.beat.owner },
+        beat: {
+          ...like.beat,
+          createdAt: like.beat.createdAt.toISOString(),
+          likeCount: like.beat._count.likes,
+          owner: like.beat.owner,
+        },
       })),
       favoriteProducers: favoriteProducers.map((favorite) => ({
         id: favorite.id,
         favoritedAt: favorite.createdAt.toISOString(),
-        producer: { ...favorite.producer, publishedBeats: favorite.producer._count.beats, avatarAsset: undefined },
+        producer: {
+          ...favorite.producer,
+          publishedBeats: favorite.producer._count.beats,
+          avatarAsset: undefined,
+        },
       })),
     };
   }
@@ -195,32 +231,36 @@ export class AdminService {
       OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }],
     };
 
-    const [totalBeats, publishedBeats, draftBeats, paidItems, likedBeats, plays, freeDownloads] = await Promise.all([
-      this.prisma.beat.count({ where: { ownerId: producerId } }),
-      this.prisma.beat.count({ where: { ownerId: producerId, ...publicBeatFilter } }),
-      this.prisma.beat.count({ where: { ownerId: producerId, status: BeatStatus.DRAFT } }),
-      this.prisma.orderItem.findMany({
-        where: { producerId, order: { status: OrderStatus.PAID } },
-        orderBy: { createdAt: 'desc' },
-        select: {
-          orderId: true,
-          beatId: true,
-          title: true,
-          licenseName: true,
-          priceCents: true,
-          createdAt: true,
-          order: { select: { createdAt: true } },
-        },
-      }),
-      this.prisma.beat.findMany({
-        where: { ownerId: producerId },
-        select: { id: true, title: true, _count: { select: { likes: true } } },
-      }),
-      this.prisma.beatEvent.count({
-        where: { beat: { ownerId: producerId }, type: { in: [BeatEventType.PLAY, BeatEventType.PREVIEW_START] } },
-      }),
-      this.prisma.freeDownloadLead.count({ where: { beat: { ownerId: producerId } } }),
-    ]);
+    const [totalBeats, publishedBeats, draftBeats, paidItems, likedBeats, plays, freeDownloads] =
+      await Promise.all([
+        this.prisma.beat.count({ where: { ownerId: producerId } }),
+        this.prisma.beat.count({ where: { ownerId: producerId, ...publicBeatFilter } }),
+        this.prisma.beat.count({ where: { ownerId: producerId, status: BeatStatus.DRAFT } }),
+        this.prisma.orderItem.findMany({
+          where: { producerId, order: { status: OrderStatus.PAID } },
+          orderBy: { createdAt: 'desc' },
+          select: {
+            orderId: true,
+            beatId: true,
+            title: true,
+            licenseName: true,
+            priceCents: true,
+            createdAt: true,
+            order: { select: { createdAt: true } },
+          },
+        }),
+        this.prisma.beat.findMany({
+          where: { ownerId: producerId },
+          select: { id: true, title: true, _count: { select: { likes: true } } },
+        }),
+        this.prisma.beatEvent.count({
+          where: {
+            beat: { ownerId: producerId },
+            type: { in: [BeatEventType.PLAY, BeatEventType.PREVIEW_START] },
+          },
+        }),
+        this.prisma.freeDownloadLead.count({ where: { beat: { ownerId: producerId } } }),
+      ]);
 
     const orders = new Set(paidItems.map((item) => item.orderId));
     const grossRevenueCents = paidItems.reduce((total, item) => total + item.priceCents, 0);
@@ -328,7 +368,13 @@ export class AdminService {
         payments: {
           orderBy: { createdAt: 'desc' },
           take: 1,
-          select: { status: true, statusDetail: true, amountCents: true, provider: true, updatedAt: true },
+          select: {
+            status: true,
+            statusDetail: true,
+            amountCents: true,
+            provider: true,
+            updatedAt: true,
+          },
         },
       },
     });
@@ -342,19 +388,22 @@ export class AdminService {
       status: order.status,
       createdAt: order.createdAt.toISOString(),
       items: order.items,
-      payment: order.payments[0] ? { ...order.payments[0], updatedAt: order.payments[0].updatedAt.toISOString() } : null,
+      payment: order.payments[0]
+        ? { ...order.payments[0], updatedAt: order.payments[0].updatedAt.toISOString() }
+        : null,
     }));
   }
 
   async listPayments(userId: string, role: UserRole) {
-    const where = role === UserRole.PRODUCER
-      ? { order: { items: { some: { producerId: userId } } } }
-      : {};
+    const where =
+      role === UserRole.PRODUCER ? { order: { items: { some: { producerId: userId } } } } : {};
     const payments = await this.prisma.payment.findMany({
       where,
       orderBy: { updatedAt: 'desc' },
       take: 100,
-      include: { order: { select: { id: true, buyerEmail: true, currency: true, totalCents: true } } },
+      include: {
+        order: { select: { id: true, buyerEmail: true, currency: true, totalCents: true } },
+      },
     });
     return payments.map((payment) => ({
       id: payment.id,

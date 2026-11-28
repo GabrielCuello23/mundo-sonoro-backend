@@ -42,8 +42,16 @@ export class CreateDigitalProductDto {
   @IsUUID() previewAudioAssetId!: string;
   @IsOptional() @IsUUID() coverAssetId?: string;
   @IsOptional() @IsUUID('4', { each: true }) @ArrayMaxSize(20) previewAudioAssetIds?: string[];
-  @IsOptional() @ValidateNested({ each: true }) @Type(() => CreateDigitalProductLicenseDto) @ArrayMaxSize(10) licenses?: CreateDigitalProductLicenseDto[];
-  @IsOptional() @ValidateNested({ each: true }) @Type(() => CreateDigitalProductCollaboratorDto) @ArrayMaxSize(30) collaborators?: CreateDigitalProductCollaboratorDto[];
+  @IsOptional()
+  @ValidateNested({ each: true })
+  @Type(() => CreateDigitalProductLicenseDto)
+  @ArrayMaxSize(10)
+  licenses?: CreateDigitalProductLicenseDto[];
+  @IsOptional()
+  @ValidateNested({ each: true })
+  @Type(() => CreateDigitalProductCollaboratorDto)
+  @ArrayMaxSize(30)
+  collaborators?: CreateDigitalProductCollaboratorDto[];
   @IsOptional() @IsDateString() scheduledAt?: string | null;
   @IsOptional() @IsEnum(DigitalProductVisibility) visibility?: DigitalProductVisibility;
   @IsOptional() @IsEnum(DigitalProductStatus) status?: DigitalProductStatus;
@@ -129,7 +137,11 @@ export class CreateServiceOrderDto {
   @IsEmail() buyerEmail!: string;
   @IsString() @IsNotEmpty() brief!: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) priceCents?: number;
-  @IsOptional() @IsArray() @ArrayMaxSize(20) @IsUUID('4', { each: true }) referenceAssetIds?: string[];
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsUUID('4', { each: true })
+  referenceAssetIds?: string[];
 }
 
 export class UpdateServiceOrderStatusDto {
