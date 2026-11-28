@@ -16,6 +16,10 @@ export class CreateMercadoPagoPaymentDto {
 
   @IsOptional()
   @IsUUID()
+  serviceOrderId?: string;
+
+  @IsOptional()
+  @IsUUID()
   offerId?: string;
 
   @IsOptional()

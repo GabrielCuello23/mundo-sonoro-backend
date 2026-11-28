@@ -18,6 +18,8 @@ export class SubscriptionsService {
       where: { userId },
       create: {
         userId,
+        // The free plan is the safe default when no plan was selected.
+        status: ProducerSubscriptionStatus.TRIAL,
         trialStartedAt: startedAt,
         trialEndsAt: endsAt,
         monthlyPriceCents: PRODUCER_MONTHLY_PRICE_CENTS,
@@ -47,8 +49,11 @@ export class SubscriptionsService {
     const isTrial = status === ProducerSubscriptionStatus.TRIAL;
     const isActive = status === ProducerSubscriptionStatus.ACTIVE;
     const isFree = Boolean(subscription.freeAccessEndsAt && subscription.freeAccessEndsAt > now);
+    const planActive = isTrial || isActive || isFree;
     return {
       status,
+      plan: isFree || isTrial ? 'FREE' : 'MONTHLY',
+      planActive,
       isTrial,
       isActive,
       isFree,

@@ -5,7 +5,7 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import type { AuthenticatedRequest } from '../../common/guards/session.guard';
 import {
   AttachDigitalProductFileDto, CreateDigitalProductDto, CreateServiceOfferingDto, CreateServiceOrderDto,
-  DeliverServiceOrderDto, UpdateDigitalProductDto, UpdateServiceOfferingDto, UpdateServiceOrderStatusDto,
+  AttachServiceOrderFileDto, DeliverServiceOrderDto, UpdateDigitalProductDto, UpdateServiceOfferingDto, UpdateServiceOrderStatusDto,
 } from './products.dto';
 import { ProductsService } from './products.service';
 
@@ -54,12 +54,19 @@ export class ServiceOrdersController {
   @Post() create(@Req() request: AuthenticatedRequest, @Body() dto: CreateServiceOrderDto) { return this.products.createServiceOrder(request.user!.id, dto); }
   @Get('mine') mine(@Req() request: AuthenticatedRequest) { return this.products.listServiceOrders(request.user!.id, request.user!.role === UserRole.PRODUCER); }
   @Patch(':id/status') status(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() dto: UpdateServiceOrderStatusDto) { return this.products.updateServiceOrderStatus(request.user!.id, id, dto); }
+  @Post(':id/files') attachFile(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() dto: AttachServiceOrderFileDto) { return this.products.attachServiceOrderFile(request.user!.id, id, dto); }
   @Post(':id/deliver') deliver(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() dto: DeliverServiceOrderDto) { return this.products.deliverServiceOrder(request.user!.id, id, dto); }
+  @Post(':id/revision') revision(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string, @Body() body: { note?: string }) { return this.products.requestServiceRevision(request.user!.id, id, body?.note); }
+  @Post(':id/complete') complete(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string) { return this.products.completeServiceOrder(request.user!.id, id); }
 }
 
 @Controller('digital-purchases')
 export class DigitalPurchasesController {
   constructor(private readonly products: ProductsService) {}
+  @Roles(UserRole.BUYER, UserRole.PRODUCER, UserRole.SUPERADMIN)
+  @Get('mine')
+  mine(@Req() request: AuthenticatedRequest) { return this.products.listDigitalPurchases(request.user!.id); }
+
   @Public()
   @Get(':id/downloads')
   downloads(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string, @Headers('x-purchase-access-token') accessToken?: string, @Query('accessToken') queryToken?: string) {

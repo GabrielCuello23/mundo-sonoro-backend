@@ -6,7 +6,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { AuthProvider, User, UserRole } from '@prisma/client';
+import { AuthProvider, ProducerSubscriptionStatus, User, UserRole } from '@prisma/client';
 import { OAuth2Client } from 'google-auth-library';
 import jwt from 'jsonwebtoken';
 import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
@@ -117,6 +117,8 @@ export class IdentityService {
         where: { userId: user.id },
         create: {
           userId: user.id,
+          // Every new producer starts on the free seven-day plan.
+          status: ProducerSubscriptionStatus.TRIAL,
           trialStartedAt,
           trialEndsAt,
           monthlyPriceCents: 1_500_000,

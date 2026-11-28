@@ -20,6 +20,7 @@ import { FilesService } from '../files/files.service';
 import { IdentityService } from '../identity/identity.service';
 import {
   AttachDigitalProductFileDto,
+  AttachServiceOrderFileDto,
   CreateDigitalProductDto,
   CreateServiceOfferingDto,
   CreateServiceOrderDto,
@@ -194,10 +195,11 @@ export class ProductsService {
       const count = await this.prisma.fileAsset.count({ where: { id: { in: assetIds }, ownerId: buyerId, status: FileAssetStatus.READY } });
       if (count !== assetIds.length) throw new BadRequestException('Uno de los archivos de referencia no está disponible.');
     }
+    const agreedPriceCents = Math.max(offering.priceCents, offering.minimumPriceCents ?? 0, dto.priceCents ?? offering.priceCents);
     return this.prisma.serviceOrder.create({
       data: {
         offeringId: offering.id, buyerId, producerId: offering.ownerId, buyerEmail: dto.buyerEmail || buyer.email, brief: dto.brief.trim(),
-        agreedPriceCents: dto.priceCents ?? offering.priceCents, deliveryDays: offering.deliveryDays, revisionsIncluded: offering.revisionsIncluded,
+        agreedPriceCents, deliveryDays: offering.deliveryDays, revisionsIncluded: offering.revisionsIncluded,
         files: assetIds.length ? { create: assetIds.map((assetId) => ({ assetId })) } : undefined,
       }, include: { offering: true, files: { include: { asset: true } } },
     });
@@ -221,12 +223,24 @@ export class ProductsService {
     };
   }
 
+  async listDigitalPurchases(buyerId: string) {
+    const purchases = await this.prisma.digitalProductPurchase.findMany({ where: { buyerId }, orderBy: { createdAt: 'desc' }, include: { product: { select: { id: true, title: true, type: true, licenseName: true } } } });
+    return purchases.map((purchase) => ({ id: purchase.id, buyerEmail: purchase.buyerEmail, priceCents: purchase.priceCents, currency: purchase.currency, status: purchase.status, createdAt: purchase.createdAt.toISOString(), product: purchase.product }));
+  }
+
   async listServiceOrders(userId: string, asProducer: boolean) {
     const orders = await this.prisma.serviceOrder.findMany({
       where: asProducer ? { producerId: userId } : { buyerId: userId }, orderBy: { updatedAt: 'desc' },
       include: { offering: true, files: { include: { asset: true } }, deliveries: { orderBy: { createdAt: 'desc' }, include: { asset: true } } },
     });
-    return orders.map((order) => this.serviceOrderView(order));
+    return Promise.all(orders.map((order) => this.serviceOrderView(order)));
+  }
+
+  async attachServiceOrderFile(buyerId: string, id: string, dto: AttachServiceOrderFileDto) {
+    const order = await this.prisma.serviceOrder.findFirst({ where: { id, buyerId } });
+    if (!order) throw new NotFoundException('Pedido de servicio no encontrado.');
+    await this.assertAsset(buyerId, dto.assetId);
+    return this.prisma.serviceOrderFile.create({ data: { orderId: id, assetId: dto.assetId, label: dto.label?.trim() || null }, include: { asset: true } });
   }
 
   async updateServiceOrderStatus(producerId: string, id: string, dto: UpdateServiceOrderStatusDto) {
@@ -244,6 +258,22 @@ export class ProductsService {
       await tx.serviceOrder.update({ where: { id }, data: { status: ServiceOrderStatus.DELIVERED } });
       return delivery;
     });
+  }
+
+  async requestServiceRevision(buyerId: string, id: string, note?: string) {
+    const order = await this.prisma.serviceOrder.findFirst({ where: { id, buyerId } });
+    if (!order) throw new NotFoundException('Pedido de servicio no encontrado.');
+    if (order.status !== ServiceOrderStatus.DELIVERED) throw new BadRequestException('El pedido todavía no tiene una entrega para revisar.');
+    if (order.revisionCount >= order.revisionsIncluded) throw new BadRequestException('Ya utilizaste todas las revisiones incluidas.');
+    const updated = await this.prisma.serviceOrder.update({ where: { id }, data: { revisionCount: { increment: 1 }, status: ServiceOrderStatus.REVISION, brief: note?.trim() ? `${order.brief}\n\nSolicitud de revisión: ${note.trim()}` : order.brief }, include: { offering: true, files: { include: { asset: true } }, deliveries: { orderBy: { createdAt: 'desc' }, include: { asset: true } } } });
+    return this.serviceOrderView(updated);
+  }
+
+  async completeServiceOrder(buyerId: string, id: string) {
+    const order = await this.prisma.serviceOrder.findFirst({ where: { id, buyerId, status: ServiceOrderStatus.DELIVERED } });
+    if (!order) throw new NotFoundException('La entrega no está lista para completar.');
+    const updated = await this.prisma.serviceOrder.update({ where: { id }, data: { status: ServiceOrderStatus.COMPLETED }, include: { offering: true, files: { include: { asset: true } }, deliveries: { orderBy: { createdAt: 'desc' }, include: { asset: true } } } });
+    return this.serviceOrderView(updated);
   }
 
   async getPublicProducerExtras(handle: string) {
@@ -278,8 +308,10 @@ export class ProductsService {
     return { id: offering.id, title: offering.title, slug: offering.slug, category: offering.category, description: offering.description, priceCents: offering.priceCents, minimumPriceCents: offering.minimumPriceCents, currency: offering.currency, deliveryDays: offering.deliveryDays, revisionsIncluded: offering.revisionsIncluded, packages: offering.packages, includes: offering.includes, status: offering.status, createdAt: offering.createdAt.toISOString(), updatedAt: offering.updatedAt.toISOString() };
   }
 
-  private serviceOrderView(order: any) {
-    return { id: order.id, offering: this.serviceOfferingView(order.offering), brief: order.brief, agreedPriceCents: order.agreedPriceCents, deliveryDays: order.deliveryDays, revisionsIncluded: order.revisionsIncluded, revisionCount: order.revisionCount, status: order.status, createdAt: order.createdAt.toISOString(), updatedAt: order.updatedAt.toISOString(), files: order.files, deliveries: order.deliveries };
+  private async serviceOrderView(order: any) {
+    const files = await Promise.all((order.files ?? []).map(async (file: any) => ({ ...file, asset: await this.files.withUrl(file.asset) })));
+    const deliveries = await Promise.all((order.deliveries ?? []).map(async (delivery: any) => ({ ...delivery, asset: delivery.asset ? await this.files.withUrl(delivery.asset) : null })));
+    return { id: order.id, offering: this.serviceOfferingView(order.offering), buyerEmail: order.buyerEmail, brief: order.brief, agreedPriceCents: order.agreedPriceCents, deliveryDays: order.deliveryDays, revisionsIncluded: order.revisionsIncluded, revisionCount: order.revisionCount, paymentStatus: order.paymentStatus, status: order.status, createdAt: order.createdAt.toISOString(), updatedAt: order.updatedAt.toISOString(), files, deliveries };
   }
 
   private normalizeTags(tags: string[]) { return [...new Set(tags.map((tag) => tag.trim().toLowerCase()).filter(Boolean))]; }

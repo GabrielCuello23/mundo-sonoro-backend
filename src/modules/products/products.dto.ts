@@ -92,3 +92,8 @@ export class DeliverServiceOrderDto {
   @IsOptional() @IsUUID() assetId?: string;
   @IsOptional() @IsString() message?: string;
 }
+
+export class AttachServiceOrderFileDto {
+  @IsUUID() assetId!: string;
+  @IsOptional() @IsString() label?: string;
+}

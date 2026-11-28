@@ -509,6 +509,8 @@ model ServiceOrder {
   deliveryDays      Int
   revisionsIncluded Int                @default(1)
   revisionCount     Int                @default(0)
+  providerPaymentId String?            @unique @db.VarChar(120)
+  paymentStatus     PaymentStatus      @default(PENDING)
   status            ServiceOrderStatus @default(REQUESTED)
   createdAt         DateTime           @default(now())
   updatedAt         DateTime           @updatedAt

@@ -17,7 +17,7 @@ import { FilesService } from './files.service';
 import { Roles } from '../../common/decorators/roles.decorator';
 
 @Controller('files')
-@Roles(UserRole.PRODUCER, UserRole.SUPERADMIN)
+@Roles(UserRole.BUYER, UserRole.PRODUCER, UserRole.SUPERADMIN)
 export class FilesController {
   constructor(private readonly files: FilesService) {}
 

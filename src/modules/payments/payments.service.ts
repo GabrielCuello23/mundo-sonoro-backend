@@ -18,6 +18,7 @@ import {
   PaymentStatus,
   PurchaseContractStatus,
   Prisma,
+  ServiceOrderStatus,
   UserRole,
 } from '@prisma/client';
 import {
@@ -197,6 +198,7 @@ export class PaymentsService {
       });
       if (!buyer?.isActive) throw new BadRequestException('La cuenta compradora no está activa.');
     }
+    if (dto.serviceOrderId) return this.createServiceOrderPayment(dto, buyerId);
     if (dto.digitalProductId) return this.createDigitalProductPayment(dto, buyerId);
     let acceptedOffer: Prisma.OfferGetPayload<{
       include: {
@@ -552,6 +554,44 @@ export class PaymentsService {
     }
   }
 
+  private async createServiceOrderPayment(dto: CreateMercadoPagoPaymentDto, buyerId?: string) {
+    if (!buyerId) throw new BadRequestException('Iniciá sesión para pagar un servicio.');
+    const order = await this.prisma.serviceOrder.findFirst({
+      where: { id: dto.serviceOrderId, buyerId, status: { in: [ServiceOrderStatus.REQUESTED, ServiceOrderStatus.ACCEPTED] } },
+      include: { offering: true },
+    });
+    if (!order || !order.agreedPriceCents) throw new BadRequestException('El pedido de servicio no está disponible para pagar.');
+    const sellerAccessToken = await this.mercadoPagoAccessToken(order.producerId);
+    const externalReference = `service_${randomUUID()}`;
+    const feePercent = Math.max(0, Math.min(100, this.config.get<number>('mercadopago.marketplaceFeePercent') ?? 10));
+    const marketplaceFeeCents = Math.round((order.agreedPriceCents * feePercent) / 100);
+    try {
+      const response = await this.mercadoPagoPayment(sellerAccessToken).create({
+        body: {
+          transaction_amount: order.agreedPriceCents / 100,
+          description: `Mundo Sonoro · ${order.offering.title}`,
+          token: dto.token,
+          installments: dto.installments,
+          payment_method_id: dto.paymentMethodId,
+          ...(dto.issuerId ? { issuer_id: dto.issuerId } : {}),
+          payer: { email: dto.buyerEmail.trim().toLowerCase() },
+          application_fee: marketplaceFeeCents / 100,
+          external_reference: externalReference,
+          ...(this.config.get<string>('mercadopago.webhookUrl') ? { notification_url: this.config.get<string>('mercadopago.webhookUrl') } : {}),
+          metadata: { serviceOrderId: order.id, offeringId: order.offeringId },
+        },
+        requestOptions: { idempotencyKey: externalReference },
+      });
+      const paymentStatus = this.mapPaymentStatus(response.status);
+      await this.prisma.serviceOrder.update({ where: { id: order.id }, data: { providerPaymentId: response.id?.toString(), paymentStatus, status: paymentStatus === PaymentStatus.APPROVED ? ServiceOrderStatus.ACCEPTED : order.status } });
+      return { serviceOrderId: order.id, paymentId: response.id?.toString() ?? null, status: response.status ?? 'pending', statusDetail: response.status_detail ?? null, totalCents: order.agreedPriceCents };
+    } catch (error) {
+      await this.prisma.serviceOrder.update({ where: { id: order.id }, data: { paymentStatus: PaymentStatus.CANCELLED } });
+      if (error instanceof BadRequestException) throw error;
+      throw new BadRequestException('Mercado Pago no pudo procesar el pago del servicio.');
+    }
+  }
+
   async quoteMercadoPagoPayment(dto: QuotePaymentDto) {
     const hasCart = Boolean(dto.items?.length);
     const selectionCount = [Boolean(dto.beatId), Boolean(dto.bundleId), hasCart].filter(Boolean).length;
@@ -867,6 +907,15 @@ export class PaymentsService {
             ? DigitalPurchaseStatus.CANCELLED
             : DigitalPurchaseStatus.PENDING;
       await this.prisma.digitalProductPurchase.update({ where: { id: digitalPurchase.id }, data: { status: purchaseStatus } });
+      return { received: true };
+    }
+
+    const serviceOrder = await this.prisma.serviceOrder.findFirst({ where: { providerPaymentId: String(rawId) } });
+    if (serviceOrder) {
+      const sellerAccessToken = await this.mercadoPagoAccessToken(serviceOrder.producerId);
+      const response = await this.mercadoPagoPayment(sellerAccessToken).get({ id: String(rawId) });
+      const paymentStatus = this.mapPaymentStatus(response.status);
+      await this.prisma.serviceOrder.update({ where: { id: serviceOrder.id }, data: { paymentStatus, status: paymentStatus === PaymentStatus.APPROVED ? ServiceOrderStatus.ACCEPTED : paymentStatus === PaymentStatus.REJECTED || paymentStatus === PaymentStatus.CANCELLED ? ServiceOrderStatus.CANCELLED : serviceOrder.status } });
       return { received: true };
     }
 
