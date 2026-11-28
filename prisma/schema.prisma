@@ -1,0 +1,860 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  BUYER
+  PRODUCER
+  STAFF
+  SUPERADMIN
+  ADMIN
+}
+
+enum MembershipRole {
+  OWNER
+  MANAGER
+  EDITOR
+}
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+  ARCHIVED
+}
+
+enum AuthProvider {
+  PASSWORD
+  EMAIL_CODE
+  GOOGLE
+}
+
+enum FileAssetStatus {
+  PENDING
+  READY
+  FAILED
+}
+
+enum FileAssetKind {
+  AUDIO
+  IMAGE
+  STEMS
+  MIDI
+  DOCUMENT
+}
+
+enum BeatStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum BeatLicenseType {
+  BASIC
+  PREMIUM
+  UNLIMITED
+  EXCLUSIVE
+}
+
+enum FreeDownloadMode {
+  PERSONAL
+  COMMERCIAL
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  REJECTED
+  CANCELLED
+  REFUNDED
+}
+
+enum PaymentStatus {
+  PENDING
+  APPROVED
+  IN_PROCESS
+  REJECTED
+  CANCELLED
+  REFUNDED
+  CHARGED_BACK
+}
+
+enum PaymentProvider {
+  MERCADO_PAGO
+}
+
+enum PurchaseContractStatus {
+  PENDING
+  ACTIVE
+  VOID
+}
+
+enum OfferStatus {
+  PENDING
+  COUNTERED
+  ACCEPTED
+  REJECTED
+  EXPIRED
+  CANCELLED
+}
+
+enum ProducerSubscriptionStatus {
+  TRIAL
+  ACTIVE
+  EXPIRED
+  PAST_DUE
+  CANCELLED
+}
+
+enum NotificationType {
+  BEAT_LIKED
+  BEAT_PLAYED
+  FREE_DOWNLOAD
+  ORDER_PAID
+  PAYMENT_FAILED
+  FILE_READY
+  OFFER_RECEIVED
+  OFFER_COUNTERED
+  OFFER_ACCEPTED
+  OFFER_REJECTED
+  OFFER_MESSAGE
+}
+
+enum BeatEventType {
+  PLAY
+  PREVIEW_START
+  FAVORITE
+  SHARE
+  ADD_TO_CART
+  CHECKOUT_STARTED
+  PURCHASE
+  DOWNLOAD
+  FREE_DOWNLOAD
+}
+
+enum BeatFileRole {
+  MASTER
+  STEMS
+  MIDI
+  LICENSE
+  OTHER
+}
+
+enum DiscountType {
+  PERCENTAGE
+  FIXED
+}
+
+enum RewardTransactionType {
+  REFERRAL_PURCHASE
+  DAILY_SPIN
+  MONTH_REDEEMED
+  ADMIN_ADJUSTMENT
+}
+
+model User {
+  id                     String                  @id @default(uuid()) @db.Uuid
+  email                  String                  @unique @db.VarChar(320)
+  username               String?                 @unique @db.VarChar(80)
+  referralCode           String?                 @unique @db.VarChar(32)
+  displayName            String                  @db.VarChar(120)
+  storeName              String?                 @db.VarChar(120)
+  bio                    String?                 @db.VarChar(500)
+  socialLinks            Json?
+  publicContactEmail     String?                 @db.VarChar(320)
+  paypalEmail            String?                 @db.VarChar(320)
+  avatarAssetId          String?                 @unique @db.Uuid
+  role                   UserRole                @default(BUYER)
+  musicPreferences       String[]                @default([])
+  surpriseMe             Boolean                 @default(false)
+  isActive               Boolean                 @default(true)
+  emailVerifiedAt        DateTime?
+  createdAt              DateTime                @default(now())
+  updatedAt              DateTime                @updatedAt
+  memberships            Membership[]
+  auditLogs              AuditLog[]
+  identities             AuthIdentity[]
+  fileAssets             FileAsset[]
+  avatarAsset            FileAsset?              @relation("UserAvatar", fields: [avatarAssetId], references: [id], onDelete: SetNull)
+  emailVerificationCodes EmailVerificationCode[]
+  beats                  Beat[]
+  licensePresets         LicensePreset[]
+  producerOrderItems     OrderItem[]             @relation("ProducerOrderItems")
+  buyerOrders            Order[]                 @relation("BuyerOrders")
+  mercadopagoConnection  MercadoPagoConnection?
+  mercadopagoOAuthStates MercadoPagoOAuthState[]
+  producerSubscription   ProducerSubscription?
+  notifications          Notification[]
+  bundles                ProducerBundle[]
+  coupons                Coupon[]
+  playlists              Playlist[]
+  beatLikes              BeatLike[]
+  favoriteProducers      ProducerFavorite[]
+  favoritedBy            ProducerFavorite[]      @relation("FavoritedProducer")
+  rewardAccount          RewardAccount?
+  referredOrders         Order[]                 @relation("ReferralProducer")
+  offersMade             Offer[]                 @relation("BuyerOffers")
+  offersReceived         Offer[]                 @relation("ProducerOffers")
+  offerMessages          OfferMessage[]
+
+  @@index([role])
+  @@map("users")
+}
+
+model AuthIdentity {
+  id                String       @id @default(uuid()) @db.Uuid
+  userId            String       @db.Uuid
+  provider          AuthProvider
+  providerAccountId String       @db.VarChar(255)
+  providerEmail     String?      @db.VarChar(320)
+  passwordHash      String?
+  lastLoginAt       DateTime?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  user              User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+  @@map("auth_identities")
+}
+
+model RewardAccount {
+  id            String              @id @default(uuid()) @db.Uuid
+  userId        String              @unique @db.Uuid
+  pointsBalance Int                 @default(0)
+  lastSpinAt    DateTime?
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+  user          User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transactions  RewardTransaction[]
+
+  @@index([pointsBalance])
+  @@map("reward_accounts")
+}
+
+model RewardTransaction {
+  id          String                @id @default(uuid()) @db.Uuid
+  accountId   String                @db.Uuid
+  pointsDelta Int
+  type        RewardTransactionType
+  description String                @db.VarChar(240)
+  orderId     String?               @db.Uuid
+  metadata    Json?
+  createdAt   DateTime              @default(now())
+  account     RewardAccount         @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  order       Order?                @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  @@unique([orderId, type])
+  @@index([accountId, createdAt])
+  @@index([type, createdAt])
+  @@map("reward_transactions")
+}
+
+model LoginCode {
+  id         String    @id @default(uuid()) @db.Uuid
+  email      String    @db.VarChar(320)
+  codeHash   String    @db.VarChar(255)
+  expiresAt  DateTime
+  consumedAt DateTime?
+  attempts   Int       @default(0)
+  createdAt  DateTime  @default(now())
+
+  @@index([email, expiresAt])
+  @@map("login_codes")
+}
+
+model EmailVerificationCode {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @db.Uuid
+  email      String    @db.VarChar(320)
+  codeHash   String    @db.VarChar(255)
+  expiresAt  DateTime
+  consumedAt DateTime?
+  attempts   Int       @default(0)
+  createdAt  DateTime  @default(now())
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@map("email_verification_codes")
+}
+
+model FileAsset {
+  id           String          @id @default(uuid()) @db.Uuid
+  ownerId      String          @db.Uuid
+  kind         FileAssetKind   @default(AUDIO)
+  status       FileAssetStatus @default(PENDING)
+  objectKey    String          @unique @db.VarChar(512)
+  originalName String          @db.VarChar(255)
+  extension    String          @db.VarChar(10)
+  mimeType     String          @db.VarChar(120)
+  sizeBytes    Int
+  etag         String?         @db.VarChar(255)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  owner        User            @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  avatarUser   User?           @relation("UserAvatar")
+  audioBeat    Beat?           @relation("BeatAudio")
+  coverBeat    Beat?           @relation("BeatCover")
+  beatFiles    BeatFile[]
+
+  @@index([ownerId, createdAt])
+  @@index([ownerId, kind, createdAt])
+  @@index([status])
+  @@map("file_assets")
+}
+
+model Beat {
+  id                  String               @id @default(uuid()) @db.Uuid
+  ownerId             String               @db.Uuid
+  audioAssetId        String               @unique @db.Uuid
+  coverAssetId        String?              @unique @db.Uuid
+  title               String               @db.VarChar(160)
+  description         String?              @db.Text
+  tags                String[]
+  genre               String?              @db.VarChar(80)
+  mood                String?              @db.VarChar(80)
+  bpm                 Int?
+  musicalKey          String?              @db.VarChar(20)
+  status              BeatStatus           @default(DRAFT)
+  freeDownloadEnabled Boolean              @default(false)
+  freeDownloadMode    FreeDownloadMode     @default(PERSONAL)
+  scheduledAt         DateTime?
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+  owner               User                 @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  audioAsset          FileAsset            @relation("BeatAudio", fields: [audioAssetId], references: [id], onDelete: Restrict)
+  coverAsset          FileAsset?           @relation("BeatCover", fields: [coverAssetId], references: [id], onDelete: SetNull)
+  licenses            BeatLicense[]
+  orderItems          OrderItem[]
+  likes               BeatLike[]
+  freeDownloadLeads   FreeDownloadLead[]
+  bundleItems         ProducerBundleItem[]
+  couponItems         CouponBeat[]
+  files               BeatFile[]
+  events              BeatEvent[]
+  playlistItems       PlaylistItem[]
+  offers              Offer[]
+
+  @@index([ownerId, status, createdAt])
+  @@index([status, scheduledAt])
+  @@map("beats")
+}
+
+model BeatLike {
+  id        String   @id @default(uuid()) @db.Uuid
+  beatId    String   @db.Uuid
+  visitorId String?  @db.VarChar(80)
+  userId    String?  @db.Uuid
+  createdAt DateTime @default(now())
+  beat      Beat     @relation(fields: [beatId], references: [id], onDelete: Cascade)
+  user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([beatId, visitorId])
+  @@unique([beatId, userId])
+  @@index([beatId, createdAt])
+  @@index([userId, createdAt])
+  @@map("beat_likes")
+}
+
+model ProducerFavorite {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @db.Uuid
+  producerId String   @db.Uuid
+  createdAt  DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  producer   User     @relation("FavoritedProducer", fields: [producerId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, producerId])
+  @@index([userId, createdAt])
+  @@index([producerId, createdAt])
+  @@map("producer_favorites")
+}
+
+model Playlist {
+  id          String         @id @default(uuid()) @db.Uuid
+  ownerId     String         @db.Uuid
+  name        String         @db.VarChar(120)
+  description String?        @db.VarChar(500)
+  slug        String         @unique @db.VarChar(160)
+  isPublic    Boolean        @default(false)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+  owner       User           @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  items       PlaylistItem[]
+
+  @@index([ownerId, updatedAt])
+  @@index([isPublic, updatedAt])
+  @@map("playlists")
+}
+
+model PlaylistItem {
+  id         String   @id @default(uuid()) @db.Uuid
+  playlistId String   @db.Uuid
+  beatId     String   @db.Uuid
+  sortOrder  Int      @default(0)
+  addedAt    DateTime @default(now())
+  playlist   Playlist @relation(fields: [playlistId], references: [id], onDelete: Cascade)
+  beat       Beat     @relation(fields: [beatId], references: [id], onDelete: Cascade)
+
+  @@unique([playlistId, beatId])
+  @@index([playlistId, sortOrder])
+  @@map("playlist_items")
+}
+
+model FreeDownloadLead {
+  id        String   @id @default(uuid()) @db.Uuid
+  beatId    String   @db.Uuid
+  name      String   @db.VarChar(120)
+  email     String   @db.VarChar(320)
+  createdAt DateTime @default(now())
+  beat      Beat     @relation(fields: [beatId], references: [id], onDelete: Cascade)
+
+  @@index([beatId, createdAt])
+  @@index([email, createdAt])
+  @@map("free_download_leads")
+}
+
+model Notification {
+  id        String           @id @default(uuid()) @db.Uuid
+  userId    String           @db.Uuid
+  type      NotificationType
+  title     String           @db.VarChar(160)
+  message   String           @db.VarChar(300)
+  entityId  String?          @db.Uuid
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+  @@map("notifications")
+}
+
+model BeatFile {
+  id        String       @id @default(uuid()) @db.Uuid
+  beatId    String       @db.Uuid
+  assetId   String       @db.Uuid
+  role      BeatFileRole
+  label     String?      @db.VarChar(120)
+  sortOrder Int          @default(0)
+  createdAt DateTime     @default(now())
+  beat      Beat         @relation(fields: [beatId], references: [id], onDelete: Cascade)
+  asset     FileAsset    @relation(fields: [assetId], references: [id], onDelete: Restrict)
+
+  @@unique([beatId, assetId])
+  @@index([beatId, role])
+  @@map("beat_files")
+}
+
+model BeatEvent {
+  id        String        @id @default(uuid()) @db.Uuid
+  beatId    String        @db.Uuid
+  type      BeatEventType
+  visitorId String?       @db.VarChar(80)
+  sessionId String?       @db.VarChar(80)
+  metadata  Json?
+  createdAt DateTime      @default(now())
+  beat      Beat          @relation(fields: [beatId], references: [id], onDelete: Cascade)
+
+  @@index([beatId, type, createdAt])
+  @@index([type, createdAt])
+  @@map("beat_events")
+}
+
+model BeatLicense {
+  id             String          @id @default(uuid()) @db.Uuid
+  beatId         String          @db.Uuid
+  type           BeatLicenseType
+  name           String          @db.VarChar(100)
+  priceCents     Int
+  deliveryFormat String          @db.VarChar(120)
+  maxStreams     Int?
+  maxDownloads   Int?
+  maxVideos      Int?
+  commercialUse  Boolean         @default(true)
+  exclusive      Boolean         @default(false)
+  terms          String?         @db.Text
+  requiresCredit Boolean         @default(true)
+  enabled        Boolean         @default(true)
+  sortOrder      Int             @default(0)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  beat           Beat            @relation(fields: [beatId], references: [id], onDelete: Cascade)
+  orderItems     OrderItem[]
+  offers         Offer[]
+
+  @@unique([beatId, type])
+  @@index([beatId, enabled, sortOrder])
+  @@map("beat_licenses")
+}
+
+model LicensePreset {
+  id          String              @id @default(uuid()) @db.Uuid
+  ownerId     String              @db.Uuid
+  name        String              @db.VarChar(100)
+  description String?             @db.VarChar(300)
+  isDefault   Boolean             @default(false)
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+  owner       User                @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  items       LicensePresetItem[]
+
+  @@unique([ownerId, name])
+  @@index([ownerId, isDefault, createdAt])
+  @@map("license_presets")
+}
+
+model LicensePresetItem {
+  id             String          @id @default(uuid()) @db.Uuid
+  presetId       String          @db.Uuid
+  type           BeatLicenseType
+  name           String          @db.VarChar(100)
+  priceCents     Int
+  deliveryFormat String          @db.VarChar(120)
+  maxStreams     Int?
+  maxDownloads   Int?
+  maxVideos      Int?
+  commercialUse  Boolean         @default(true)
+  exclusive      Boolean         @default(false)
+  terms          String?         @db.Text
+  requiresCredit Boolean         @default(true)
+  enabled        Boolean         @default(true)
+  sortOrder      Int             @default(0)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  preset         LicensePreset   @relation(fields: [presetId], references: [id], onDelete: Cascade)
+
+  @@unique([presetId, type])
+  @@index([presetId, enabled, sortOrder])
+  @@map("license_preset_items")
+}
+
+model Order {
+  id                   String              @id @default(uuid()) @db.Uuid
+  buyerId              String?             @db.Uuid
+  buyerEmail           String              @db.VarChar(320)
+  currency             String              @default("ARS") @db.VarChar(3)
+  totalCents           Int
+  subtotalCents        Int                 @default(0)
+  discountCents        Int                 @default(0)
+  couponId             String?             @db.Uuid
+  bundleId             String?             @db.Uuid
+  referralCode         String?             @db.VarChar(32)
+  referralProducerId   String?             @db.Uuid
+  offerId              String?             @unique @db.Uuid
+  status               OrderStatus         @default(PENDING)
+  externalReference    String              @unique @db.VarChar(120)
+  guestAccessTokenHash String?             @unique @db.VarChar(64)
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+  buyer                User?               @relation("BuyerOrders", fields: [buyerId], references: [id], onDelete: SetNull)
+  items                OrderItem[]
+  payments             Payment[]
+  coupon               Coupon?             @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  bundle               ProducerBundle?     @relation(fields: [bundleId], references: [id], onDelete: SetNull)
+  referralProducer     User?               @relation("ReferralProducer", fields: [referralProducerId], references: [id], onDelete: SetNull)
+  offer                Offer?              @relation(fields: [offerId], references: [id], onDelete: SetNull)
+  rewardTransactions   RewardTransaction[]
+
+  @@index([buyerId, createdAt])
+  @@index([buyerEmail, createdAt])
+  @@index([status, createdAt])
+  @@index([couponId])
+  @@index([bundleId])
+  @@index([referralProducerId, createdAt])
+  @@map("orders")
+}
+
+model Offer {
+  id              String         @id @default(uuid()) @db.Uuid
+  buyerId         String         @db.Uuid
+  producerId      String         @db.Uuid
+  beatId          String         @db.Uuid
+  licenseId       String         @db.Uuid
+  status          OfferStatus    @default(PENDING)
+  amountCents     Int
+  message         String?        @db.VarChar(1000)
+  licenseSnapshot Json
+  expiresAt       DateTime?
+  acceptedAt      DateTime?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  buyer           User           @relation("BuyerOffers", fields: [buyerId], references: [id], onDelete: Cascade)
+  producer        User           @relation("ProducerOffers", fields: [producerId], references: [id], onDelete: Cascade)
+  beat            Beat           @relation(fields: [beatId], references: [id], onDelete: Cascade)
+  license         BeatLicense    @relation(fields: [licenseId], references: [id], onDelete: Cascade)
+  messages        OfferMessage[]
+  order           Order?
+
+  @@index([buyerId, status, updatedAt])
+  @@index([producerId, status, updatedAt])
+  @@index([beatId, status, createdAt])
+  @@map("offers")
+}
+
+model OfferMessage {
+  id                  String   @id @default(uuid()) @db.Uuid
+  offerId             String   @db.Uuid
+  senderId            String   @db.Uuid
+  message             String   @db.VarChar(1000)
+  proposedAmountCents Int?
+  createdAt           DateTime @default(now())
+  offer               Offer    @relation(fields: [offerId], references: [id], onDelete: Cascade)
+  sender              User     @relation(fields: [senderId], references: [id], onDelete: Cascade)
+
+  @@index([offerId, createdAt])
+  @@index([senderId, createdAt])
+  @@map("offer_messages")
+}
+
+model ProducerBundle {
+  id          String               @id @default(uuid()) @db.Uuid
+  ownerId     String               @db.Uuid
+  name        String               @db.VarChar(160)
+  description String?              @db.VarChar(500)
+  licenseType BeatLicenseType
+  priceCents  Int
+  active      Boolean              @default(true)
+  startsAt    DateTime?
+  expiresAt   DateTime?
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+  owner       User                 @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  items       ProducerBundleItem[]
+  orders      Order[]
+
+  @@index([ownerId, active, createdAt])
+  @@map("producer_bundles")
+}
+
+model ProducerBundleItem {
+  id        String         @id @default(uuid()) @db.Uuid
+  bundleId  String         @db.Uuid
+  beatId    String         @db.Uuid
+  sortOrder Int            @default(0)
+  bundle    ProducerBundle @relation(fields: [bundleId], references: [id], onDelete: Cascade)
+  beat      Beat           @relation(fields: [beatId], references: [id], onDelete: Cascade)
+
+  @@unique([bundleId, beatId])
+  @@index([beatId])
+  @@map("producer_bundle_items")
+}
+
+model Coupon {
+  id                 String       @id @default(uuid()) @db.Uuid
+  ownerId            String       @db.Uuid
+  code               String       @db.VarChar(40)
+  description        String?      @db.VarChar(240)
+  discountType       DiscountType
+  discountValue      Int
+  minimumAmountCents Int          @default(0)
+  maxRedemptions     Int?
+  usedCount          Int          @default(0)
+  active             Boolean      @default(true)
+  startsAt           DateTime?
+  expiresAt          DateTime?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+  owner              User         @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  beats              CouponBeat[]
+  orders             Order[]
+
+  @@unique([ownerId, code])
+  @@index([ownerId, active, expiresAt])
+  @@map("coupons")
+}
+
+model CouponBeat {
+  id       String @id @default(uuid()) @db.Uuid
+  couponId String @db.Uuid
+  beatId   String @db.Uuid
+  coupon   Coupon @relation(fields: [couponId], references: [id], onDelete: Cascade)
+  beat     Beat   @relation(fields: [beatId], references: [id], onDelete: Cascade)
+
+  @@unique([couponId, beatId])
+  @@index([beatId])
+  @@map("coupon_beats")
+}
+
+model OrderItem {
+  id                   String            @id @default(uuid()) @db.Uuid
+  orderId              String            @db.Uuid
+  beatId               String            @db.Uuid
+  licenseId            String            @db.Uuid
+  producerId           String            @db.Uuid
+  title                String            @db.VarChar(160)
+  licenseName          String            @db.VarChar(100)
+  priceCents           Int
+  deliveryFormat       String            @db.VarChar(120)
+  maxStreams           Int?
+  maxDownloads         Int?
+  maxVideos            Int?
+  commercialUse        Boolean           @default(true)
+  exclusive            Boolean           @default(false)
+  requiresCredit       Boolean           @default(true)
+  licenseTermsSnapshot String?           @db.Text
+  createdAt            DateTime          @default(now())
+  order                Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  beat                 Beat              @relation(fields: [beatId], references: [id], onDelete: Restrict)
+  license              BeatLicense       @relation(fields: [licenseId], references: [id], onDelete: Restrict)
+  producer             User              @relation("ProducerOrderItems", fields: [producerId], references: [id], onDelete: Restrict)
+  contract             PurchaseContract?
+
+  @@index([orderId])
+  @@index([producerId, createdAt])
+  @@map("order_items")
+}
+
+model PurchaseContract {
+  id           String                 @id @default(uuid()) @db.Uuid
+  orderItemId  String                 @unique @db.Uuid
+  status       PurchaseContractStatus @default(PENDING)
+  version      Int                    @default(1)
+  installments Int                    @default(1)
+  content      String                 @db.Text
+  contentHash  String                 @db.VarChar(64)
+  acceptedAt   DateTime?
+  createdAt    DateTime               @default(now())
+  updatedAt    DateTime               @updatedAt
+  orderItem    OrderItem              @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@map("purchase_contracts")
+}
+
+model Payment {
+  id                  String          @id @default(uuid()) @db.Uuid
+  orderId             String          @db.Uuid
+  provider            PaymentProvider
+  providerPaymentId   String?         @unique @db.VarChar(120)
+  status              PaymentStatus   @default(PENDING)
+  statusDetail        String?         @db.VarChar(120)
+  amountCents         Int
+  marketplaceFeeCents Int             @default(0)
+  raw                 Json?
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+  order               Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId, createdAt])
+  @@index([provider, status])
+  @@map("payments")
+}
+
+model MercadoPagoConnection {
+  id                    String    @id @default(uuid()) @db.Uuid
+  userId                String    @unique @db.Uuid
+  mpUserId              String    @db.VarChar(80)
+  mpNickname            String?   @db.VarChar(120)
+  accessTokenEncrypted  String    @db.Text
+  refreshTokenEncrypted String?   @db.Text
+  tokenExpiresAt        DateTime?
+  connectedAt           DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("mercadopago_connections")
+}
+
+model MercadoPagoOAuthState {
+  id         String    @id @default(uuid()) @db.Uuid
+  state      String    @unique @db.VarChar(120)
+  userId     String    @db.Uuid
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now())
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@map("mercadopago_oauth_states")
+}
+
+model ProducerSubscription {
+  id                        String                     @id @default(uuid()) @db.Uuid
+  userId                    String                     @unique @db.Uuid
+  status                    ProducerSubscriptionStatus @default(TRIAL)
+  trialStartedAt            DateTime
+  trialEndsAt               DateTime
+  freeAccessEndsAt          DateTime?
+  currentPeriodStartedAt    DateTime?
+  currentPeriodEndsAt       DateTime?
+  monthlyPriceCents         Int                        @default(1500000)
+  currency                  String                     @default("ARS") @db.VarChar(3)
+  providerPaymentId         String?                    @unique @db.VarChar(120)
+  providerOrderId           String?                    @unique @db.VarChar(120)
+  providerExternalReference String?                    @unique @db.VarChar(180)
+  lastPaymentStatus         String?                    @db.VarChar(40)
+  lastPaymentAt             DateTime?
+  lastPaymentRaw            Json?
+  createdAt                 DateTime                   @default(now())
+  updatedAt                 DateTime                   @updatedAt
+  user                      User                       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([status, trialEndsAt])
+  @@index([freeAccessEndsAt])
+  @@index([currentPeriodEndsAt])
+  @@map("producer_subscriptions")
+}
+
+model Tenant {
+  id            String         @id @default(uuid()) @db.Uuid
+  slug          String         @unique @db.VarChar(80)
+  name          String         @db.VarChar(120)
+  status        TenantStatus   @default(ACTIVE)
+  memberships   Membership[]
+  storeSettings StoreSettings?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  @@index([status])
+  @@map("tenants")
+}
+
+model Membership {
+  id        String         @id @default(uuid()) @db.Uuid
+  tenantId  String         @db.Uuid
+  userId    String         @db.Uuid
+  role      MembershipRole
+  createdAt DateTime       @default(now())
+  tenant    Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, userId])
+  @@index([userId])
+  @@map("memberships")
+}
+
+model StoreSettings {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @unique @db.Uuid
+  logoUrl     String?
+  avatarUrl   String?
+  coverUrl    String?
+  description String?  @db.Text
+  theme       Json?
+  seo         Json?
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("store_settings")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String?  @db.Uuid
+  tenantId   String?  @db.Uuid
+  action     String   @db.VarChar(120)
+  entityType String   @db.VarChar(80)
+  entityId   String?  @db.VarChar(80)
+  metadata   Json?
+  createdAt  DateTime @default(now())
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt])
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}

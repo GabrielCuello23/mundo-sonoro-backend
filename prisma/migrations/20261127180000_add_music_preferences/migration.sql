@@ -1,0 +1,2 @@
+ALTER TABLE "users" ADD COLUMN "musicPreferences" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
+ALTER TABLE "users" ADD COLUMN "surpriseMe" BOOLEAN NOT NULL DEFAULT false;

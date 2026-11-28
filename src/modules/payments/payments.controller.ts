@@ -1,0 +1,133 @@
+import {
+  Body,
+  Controller,
+  Get,
+  Headers,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Query,
+  Req,
+  Res,
+} from '@nestjs/common';
+import { UserRole } from '@prisma/client';
+import type { Response } from 'express';
+import { Public } from '../../common/decorators/public.decorator';
+import { Roles } from '../../common/decorators/roles.decorator';
+import type { AuthenticatedRequest } from '../../common/guards/session.guard';
+import { CreateMercadoPagoPaymentDto } from './dto/create-mercadopago-payment.dto';
+import { CreateSubscriptionPaymentDto } from './dto/create-subscription-payment.dto';
+import { QuotePaymentDto } from './dto/quote-payment.dto';
+import { PaymentsService } from './payments.service';
+
+@Controller('payments')
+export class PaymentsController {
+  constructor(private readonly payments: PaymentsService) {}
+
+  @Get('mercadopago/connect')
+  @Roles(UserRole.PRODUCER)
+  async connectMercadoPago(@Req() request: AuthenticatedRequest, @Res() response: Response) {
+    const url = await this.payments.startMercadoPagoConnection(request.user!.id);
+    return response.redirect(url);
+  }
+
+  @Public()
+  @Get('mercadopago/oauth/callback')
+  async mercadoPagoCallback(
+    @Query('code') code: string | undefined,
+    @Query('state') state: string | undefined,
+    @Query('error') providerError: string | undefined,
+    @Res() response: Response,
+  ) {
+    const redirectUri = this.payments.frontendProfileRedirect();
+    if (providerError || !code || !state)
+      return response.redirect(`${redirectUri}?mercadopago=error`);
+    try {
+      await this.payments.completeMercadoPagoConnection(code, state);
+      return response.redirect(`${redirectUri}?mercadopago=connected`);
+    } catch {
+      return response.redirect(`${redirectUri}?mercadopago=error`);
+    }
+  }
+
+  @Get('mercadopago/account')
+  @Roles(UserRole.PRODUCER)
+  getMercadoPagoAccount(@Req() request: AuthenticatedRequest) {
+    return this.payments.getMercadoPagoConnection(request.user!.id);
+  }
+
+  @Post('mercadopago/disconnect')
+  @Roles(UserRole.PRODUCER)
+  async disconnectMercadoPago(@Req() request: AuthenticatedRequest) {
+    await this.payments.disconnectMercadoPago(request.user!.id);
+    return { connected: false };
+  }
+
+  @Public()
+  @Post('mercadopago/quote')
+  quoteMercadoPagoPayment(@Body() dto: QuotePaymentDto) {
+    return this.payments.quoteMercadoPagoPayment(dto);
+  }
+
+  @Public()
+  @Post('mercadopago')
+  createMercadoPagoPayment(
+    @Req() request: AuthenticatedRequest,
+    @Body() dto: CreateMercadoPagoPaymentDto,
+  ) {
+    return this.payments.createMercadoPagoPayment(dto, request.user?.id);
+  }
+
+  @Post('mercadopago/subscription')
+  @Roles(UserRole.PRODUCER)
+  createSubscriptionPayment(
+    @Req() request: AuthenticatedRequest,
+    @Body() dto: CreateSubscriptionPaymentDto,
+  ) {
+    return this.payments.createSubscriptionPayment(request.user!.id, dto);
+  }
+
+  @Post('mercadopago/subscription-order')
+  @Roles(UserRole.PRODUCER)
+  createSubscriptionOrder(@Req() request: AuthenticatedRequest) {
+    return this.payments.createSubscriptionOrder(request.user!.id);
+  }
+
+  @Get('mercadopago/subscription/sync')
+  @Roles(UserRole.PRODUCER)
+  syncSubscriptionPayment(
+    @Req() request: AuthenticatedRequest,
+    @Query('paymentId') paymentId: string,
+  ) {
+    return this.payments.syncSubscriptionPayment(request.user!.id, paymentId);
+  }
+
+  @Get('mercadopago/subscription/order-sync')
+  @Roles(UserRole.PRODUCER)
+  syncSubscriptionOrder(
+    @Req() request: AuthenticatedRequest,
+    @Query('orderId') orderId: string,
+  ) {
+    return this.payments.syncSubscriptionOrder(request.user!.id, orderId);
+  }
+
+  @Public()
+  @Post('mercadopago/webhook')
+  processMercadoPagoWebhook(
+    @Body() body: Record<string, unknown>,
+    @Query() query: Record<string, unknown>,
+  ) {
+    return this.payments.processMercadoPagoWebhook(body, query);
+  }
+
+  @Public()
+  @Get('orders/:id')
+  getOrderStatus(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Headers('x-purchase-access-token') headerToken?: string,
+    @Query('accessToken') queryToken?: string,
+  ) {
+    return this.payments.getOrderStatus(id, request.user?.id, headerToken ?? queryToken);
+  }
+}

@@ -1,0 +1,2 @@
+ALTER TABLE "users" ADD COLUMN "storeName" VARCHAR(120);
+ALTER TABLE "users" ADD COLUMN "bio" VARCHAR(500);

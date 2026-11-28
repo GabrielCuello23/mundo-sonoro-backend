@@ -1,0 +1,59 @@
+import { Module } from '@nestjs/common';
+import { ConfigModule } from '@nestjs/config';
+import { APP_GUARD } from '@nestjs/core';
+import configuration from './config/configuration';
+import { validateEnvironment } from './config/env.validation';
+import { PrismaModule } from './database/prisma.module';
+import { AdminModule } from './modules/admin/admin.module';
+import { CatalogModule } from './modules/catalog/catalog.module';
+import { FilesModule } from './modules/files/files.module';
+import { HealthModule } from './modules/health/health.module';
+import { IdentityModule } from './modules/identity/identity.module';
+import { OrdersModule } from './modules/orders/orders.module';
+import { PaymentsModule } from './modules/payments/payments.module';
+import { PurchasesModule } from './modules/purchases/purchases.module';
+import { TenantsModule } from './modules/tenants/tenants.module';
+import { UsersModule } from './modules/users/users.module';
+import { SettingsModule } from './modules/settings/settings.module';
+import { SubscriptionsModule } from './modules/subscriptions/subscriptions.module';
+import { NotificationsModule } from './modules/notifications/notifications.module';
+import { OffersModule } from './modules/offers/offers.module';
+import { PlaylistsModule } from './modules/playlists/playlists.module';
+import { RewardsModule } from './modules/rewards/rewards.module';
+import { RankingsModule } from './modules/rankings/rankings.module';
+import { SessionGuard } from './common/guards/session.guard';
+import { RolesGuard } from './common/guards/roles.guard';
+
+@Module({
+  imports: [
+    ConfigModule.forRoot({
+      isGlobal: true,
+      cache: true,
+      load: [configuration],
+      validate: validateEnvironment,
+    }),
+    PrismaModule,
+    HealthModule,
+    IdentityModule,
+    UsersModule,
+    TenantsModule,
+    CatalogModule,
+    OrdersModule,
+    PaymentsModule,
+    PurchasesModule,
+    FilesModule,
+    AdminModule,
+    SettingsModule,
+    SubscriptionsModule,
+    NotificationsModule,
+    OffersModule,
+    PlaylistsModule,
+    RewardsModule,
+    RankingsModule,
+  ],
+  providers: [
+    { provide: APP_GUARD, useClass: SessionGuard },
+    { provide: APP_GUARD, useClass: RolesGuard },
+  ],
+})
+export class AppModule {}

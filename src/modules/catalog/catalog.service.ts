@@ -1,0 +1,850 @@
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import {
+  Beat,
+  BeatLicense,
+  BeatLicenseType,
+  BeatStatus,
+  FileAsset,
+  FileAssetKind,
+  FileAssetStatus,
+  FreeDownloadMode,
+  BeatFileRole,
+  Prisma,
+} from '@prisma/client';
+import { GetObjectCommand } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { PrismaService } from '../../database/prisma.service';
+import { FilesService } from '../files/files.service';
+import { IdentityService } from '../identity/identity.service';
+import { CreateBeatDto } from './dto/create-beat.dto';
+import { UpdateBeatDto } from './dto/update-beat.dto';
+import { SubscriptionsService } from '../subscriptions/subscriptions.service';
+import { TrackBeatEventDto } from './dto/track-beat-event.dto';
+import { AttachBeatFileDto } from './dto/attach-beat-file.dto';
+import { ListPublicCatalogDto } from './dto/list-public-catalog.dto';
+
+type BeatWithAssets = Beat & {
+  licenses: BeatLicense[];
+  audioAsset: FileAsset;
+  coverAsset: FileAsset | null;
+  _count?: { likes: number };
+};
+
+export interface BeatView {
+  id: string;
+  title: string;
+  description: string | null;
+  tags: string[];
+  genre: string | null;
+  mood: string | null;
+  bpm: number | null;
+  musicalKey: string | null;
+  status: BeatStatus;
+  scheduledAt: string | null;
+  freeDownloadMode: FreeDownloadMode;
+  createdAt: string;
+  updatedAt: string;
+  freeDownloadEnabled: boolean;
+  likeCount: number;
+  audio: {
+    id: string;
+    originalName: string;
+    extension: string;
+    sizeBytes: number;
+    audioUrl: string;
+  };
+  cover: { id: string; originalName: string; imageUrl: string } | null;
+  licenses: BeatLicenseView[];
+  freeDownloadLicense: BeatLicenseView | null;
+}
+
+type BeatLicenseView = {
+  id: string;
+  type: BeatLicenseType;
+  name: string;
+  priceCents: number;
+  deliveryFormat: string;
+  maxStreams: number | null;
+  maxDownloads: number | null;
+  maxVideos: number | null;
+  commercialUse: boolean;
+  exclusive: boolean;
+  terms: string | null;
+  requiresCredit: boolean;
+  enabled: boolean;
+  sortOrder: number;
+};
+
+export interface PublicCatalogBeatView extends BeatView {
+  producer: {
+    username: string;
+    displayName: string;
+    avatarUrl: string | null;
+  };
+}
+
+@Injectable()
+export class CatalogService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly files: FilesService,
+    private readonly config: ConfigService,
+    private readonly identity: IdentityService,
+    private readonly subscriptions: SubscriptionsService,
+  ) {}
+
+  async create(ownerId: string, dto: CreateBeatDto): Promise<BeatView> {
+    await this.subscriptions.assertCanCreateBeat(ownerId);
+    const status = dto.status ?? BeatStatus.DRAFT;
+    const scheduledAt = this.validateScheduledAt(dto.scheduledAt, status);
+    let licenses = dto.licenses ?? [];
+    if (dto.licensePresetId) {
+      const preset = await this.prisma.licensePreset.findFirst({
+        where: { id: dto.licensePresetId, ownerId },
+        include: { items: { orderBy: { sortOrder: 'asc' } } },
+      });
+      if (!preset) throw new BadRequestException('El preset de licencias no existe.');
+      if (licenses.length === 0) {
+        licenses = preset.items.map((item) => ({
+          type: item.type,
+          name: item.name,
+          priceCents: item.priceCents,
+          deliveryFormat: item.deliveryFormat,
+          maxStreams: item.maxStreams,
+          maxDownloads: item.maxDownloads,
+          maxVideos: item.maxVideos,
+          commercialUse: item.commercialUse,
+          exclusive: item.exclusive,
+          terms: item.terms ?? undefined,
+          requiresCredit: item.requiresCredit,
+          enabled: item.enabled,
+          sortOrder: item.sortOrder,
+        }));
+      }
+    }
+    const assets = await this.prisma.fileAsset.findMany({
+      where: {
+        ownerId,
+        id: { in: [dto.audioAssetId, ...(dto.coverAssetId ? [dto.coverAssetId] : [])] },
+        status: FileAssetStatus.READY,
+      },
+    });
+    const audio = assets.find((asset) => asset.id === dto.audioAssetId);
+    const cover = dto.coverAssetId
+      ? assets.find((asset) => asset.id === dto.coverAssetId)
+      : undefined;
+    if (!audio || audio.kind !== FileAssetKind.AUDIO) {
+      throw new BadRequestException('El audio debe estar subido y listo antes de crear el beat.');
+    }
+    if (dto.coverAssetId && (!cover || cover.kind !== FileAssetKind.IMAGE)) {
+      throw new BadRequestException(
+        'La portada debe ser una imagen subida por el mismo productor.',
+      );
+    }
+    const linkedAudio = await this.prisma.beat.findUnique({
+      where: { audioAssetId: audio.id },
+      select: { id: true },
+    });
+    if (linkedAudio) throw new BadRequestException('Ese audio ya está asociado a un beat.');
+    if (status === BeatStatus.PUBLISHED && !licenses.some((license) => license.enabled !== false)) {
+      throw new BadRequestException('Un beat publicado necesita al menos una licencia.');
+    }
+    const freeDownloadEnabled = dto.freeDownloadEnabled ?? false;
+    const freeDownloadMode = dto.freeDownloadMode ?? FreeDownloadMode.PERSONAL;
+    this.assertFreeDownloadConfiguration(freeDownloadEnabled, freeDownloadMode, licenses);
+
+    const beat = await this.prisma.beat.create({
+      data: {
+        ownerId,
+        audioAssetId: audio.id,
+        coverAssetId: cover?.id,
+        title: dto.title.trim(),
+        description: dto.description?.trim() || null,
+        tags: [...new Set(dto.tags.map((tag) => tag.trim().toLowerCase()).filter(Boolean))],
+        genre: dto.genre?.trim() || null,
+        mood: dto.mood?.trim() || null,
+        bpm: dto.bpm,
+        musicalKey: dto.musicalKey?.trim() || null,
+        status,
+        scheduledAt,
+        freeDownloadEnabled,
+        freeDownloadMode,
+        licenses: {
+          create: licenses.map((license, index) => ({
+            ...license,
+            sortOrder: license.sortOrder ?? index,
+          })),
+        },
+      },
+      include: {
+        licenses: { orderBy: { sortOrder: 'asc' } },
+        audioAsset: true,
+        coverAsset: true,
+        _count: { select: { likes: true } },
+      },
+    });
+    return this.toView(beat);
+  }
+
+  async listMine(ownerId: string): Promise<BeatView[]> {
+    const beats = await this.prisma.beat.findMany({
+      where: { ownerId },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        licenses: { orderBy: { sortOrder: 'asc' } },
+        audioAsset: true,
+        coverAsset: true,
+        _count: { select: { likes: true } },
+      },
+    });
+    return Promise.all(beats.map((beat) => this.toView(beat)));
+  }
+
+  async getMine(ownerId: string, beatId: string): Promise<BeatView> {
+    const beat = await this.prisma.beat.findFirst({
+      where: { id: beatId, ownerId },
+      include: {
+        licenses: { orderBy: { sortOrder: 'asc' } },
+        audioAsset: true,
+        coverAsset: true,
+        _count: { select: { likes: true } },
+      },
+    });
+    if (!beat) throw new NotFoundException('Beat no encontrado.');
+    return this.toView(beat);
+  }
+
+  async listPublicBeats(query: ListPublicCatalogDto = {}) {
+    const now = new Date();
+    const page = Math.max(1, query.page ?? 1);
+    const pageSize = Math.min(100, Math.max(1, query.pageSize ?? 30));
+    const search = query.q?.trim();
+    const conditions: Prisma.BeatWhereInput[] = [
+      { status: BeatStatus.PUBLISHED },
+      { OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }] },
+      { owner: { isActive: true, role: 'PRODUCER' } },
+    ];
+    if (search) {
+      conditions.push({
+        OR: [
+          { title: { contains: search, mode: 'insensitive' } },
+          { description: { contains: search, mode: 'insensitive' } },
+          { genre: { contains: search, mode: 'insensitive' } },
+          { mood: { contains: search, mode: 'insensitive' } },
+          { owner: { OR: [{ displayName: { contains: search, mode: 'insensitive' } }, { username: { contains: search, mode: 'insensitive' } }] } },
+        ],
+      });
+    }
+    if (query.genre) conditions.push({ genre: query.genre });
+    if (query.mood) conditions.push({ mood: query.mood });
+    if (query.musicalKey) conditions.push({ musicalKey: query.musicalKey });
+    if (query.minBpm || query.maxBpm) {
+      conditions.push({ bpm: { ...(query.minBpm ? { gte: query.minBpm } : {}), ...(query.maxBpm ? { lte: query.maxBpm } : {}) } });
+    }
+    if (query.maxPriceCents !== undefined) {
+      conditions.push({ licenses: { some: { enabled: true, priceCents: { lte: query.maxPriceCents } } } });
+    }
+    const where: Prisma.BeatWhereInput = { AND: conditions };
+    const orderBy = query.sort === 'oldest'
+      ? { createdAt: 'asc' as const }
+      : query.sort === 'popular'
+        ? { likes: { _count: 'desc' as const } }
+        : { createdAt: 'desc' as const };
+    const [total, beats] = await Promise.all([
+      this.prisma.beat.count({ where }),
+      this.prisma.beat.findMany({
+      where,
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+      orderBy,
+      include: {
+        owner: { select: { username: true, displayName: true, avatarAsset: true } },
+        licenses: { where: { enabled: true }, orderBy: { sortOrder: 'asc' } },
+        audioAsset: true,
+        coverAsset: true,
+        _count: { select: { likes: true } },
+      },
+      }),
+    ]);
+
+    const items = await Promise.all(
+      beats.map(async (beat) => {
+        const producerAvatar =
+          beat.owner.avatarAsset?.status === FileAssetStatus.READY
+            ? await this.files.withUrl(beat.owner.avatarAsset)
+            : null;
+        return {
+          ...(await this.toView(beat)),
+          producer: {
+            username: beat.owner.username ?? this.identity.slugify(beat.owner.displayName),
+            displayName: beat.owner.displayName,
+            avatarUrl: producerAvatar?.imageUrl ?? null,
+          },
+        };
+      }),
+    );
+    return {
+      items,
+      pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
+      currency: 'ARS',
+    };
+  }
+
+  async getPublicProducer(handle: string): Promise<{
+    producer: {
+      id: string;
+      email: string;
+      username: string;
+      displayName: string;
+      storeName: string | null;
+      bio: string | null;
+      socialLinks: unknown;
+      paypalEmail: string | null;
+      avatarUrl: string | null;
+      paymentMethods: { mercadopago: boolean; paypal: boolean };
+    };
+    beats: BeatView[];
+    bundles: Array<{
+      id: string;
+      name: string;
+      description: string | null;
+      licenseType: BeatLicenseType;
+      priceCents: number;
+      items: Array<{ beatId: string; title: string }>;
+    }>;
+  }> {
+    const normalizedHandle = this.identity.slugify(decodeURIComponent(handle));
+    let producer = await this.prisma.user.findFirst({
+      where: { isActive: true, role: 'PRODUCER', username: normalizedHandle },
+      select: {
+        id: true,
+        email: true,
+        username: true,
+        displayName: true,
+        storeName: true,
+        bio: true,
+        socialLinks: true,
+        publicContactEmail: true,
+        paypalEmail: true,
+        avatarAsset: true,
+        mercadopagoConnection: { select: { id: true } },
+      },
+    });
+
+    if (!producer) {
+      const candidates = await this.prisma.user.findMany({
+        where: { isActive: true, role: 'PRODUCER' },
+        select: {
+          id: true,
+          email: true,
+          username: true,
+          displayName: true,
+          storeName: true,
+          bio: true,
+          socialLinks: true,
+          publicContactEmail: true,
+          paypalEmail: true,
+          avatarAsset: true,
+          mercadopagoConnection: { select: { id: true } },
+        },
+      });
+      producer =
+        candidates.find(
+          (candidate) => this.identity.slugify(candidate.displayName) === normalizedHandle,
+        ) ?? null;
+    }
+    if (!producer) throw new NotFoundException('Productor no encontrado.');
+
+    const avatar =
+      producer.avatarAsset?.status === FileAssetStatus.READY
+        ? await this.files.withUrl(producer.avatarAsset)
+        : null;
+
+    const beats = await this.prisma.beat.findMany({
+      where: {
+        ownerId: producer.id,
+        status: BeatStatus.PUBLISHED,
+        OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
+      },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        licenses: { where: { enabled: true }, orderBy: { sortOrder: 'asc' } },
+        audioAsset: true,
+        coverAsset: true,
+        _count: { select: { likes: true } },
+      },
+    });
+    const bundles = await this.prisma.producerBundle.findMany({
+      where: {
+        ownerId: producer.id,
+        active: true,
+        OR: [{ startsAt: null }, { startsAt: { lte: new Date() } }],
+        AND: [{ OR: [{ expiresAt: null }, { expiresAt: { gte: new Date() } }] }],
+        items: { every: { beat: { status: BeatStatus.PUBLISHED } } },
+      },
+      orderBy: { createdAt: 'desc' },
+      include: { items: { orderBy: { sortOrder: 'asc' }, include: { beat: { select: { id: true, title: true } } } } },
+    });
+    return {
+      producer: {
+        id: producer.id,
+        email: producer.publicContactEmail ?? producer.email,
+        username: producer.username ?? normalizedHandle,
+        displayName: producer.displayName,
+        storeName: producer.storeName,
+        bio: producer.bio,
+        socialLinks: producer.socialLinks,
+        paypalEmail: producer.paypalEmail,
+        avatarUrl: avatar?.imageUrl ?? null,
+        paymentMethods: {
+          mercadopago: Boolean(producer.mercadopagoConnection),
+          paypal: Boolean(producer.paypalEmail),
+        },
+      },
+      beats: await Promise.all(beats.map((beat) => this.toView(beat))),
+      bundles: bundles.map((bundle) => ({
+        id: bundle.id,
+        name: bundle.name,
+        description: bundle.description,
+        licenseType: bundle.licenseType,
+        priceCents: bundle.priceCents,
+        items: bundle.items.map((item) => ({ beatId: item.beat.id, title: item.beat.title })),
+      })),
+    };
+  }
+
+  async toggleLike(beatId: string, visitorId?: string, userId?: string) {
+    if (!visitorId && !userId) throw new BadRequestException('Falta identificar al usuario.');
+    const beat = await this.prisma.beat.findFirst({
+      where: {
+        id: beatId,
+        status: BeatStatus.PUBLISHED,
+        OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
+        owner: { isActive: true, role: 'PRODUCER' },
+      },
+      select: { id: true, ownerId: true, title: true },
+    });
+    if (!beat) throw new NotFoundException('Beat no encontrado.');
+
+    const existing = userId
+      ? await this.prisma.beatLike.findUnique({ where: { beatId_userId: { beatId, userId } } })
+      : visitorId
+        ? await this.prisma.beatLike.findUnique({ where: { beatId_visitorId: { beatId, visitorId } } })
+        : null;
+    const liked = existing
+      ? (await this.prisma.beatLike.delete({ where: { id: existing.id } }), false)
+      : (await this.prisma.beatLike.create({ data: { beatId, visitorId: visitorId ?? null, userId: userId ?? null } }), true);
+    if (liked) {
+      await this.prisma.notification.create({
+        data: {
+          userId: beat.ownerId,
+          type: 'BEAT_LIKED',
+          title: 'Nuevo like en tu beat',
+          message: `A alguien le gustó "${beat.title}".`,
+          entityId: beat.id,
+        },
+      });
+    }
+    const likeCount = await this.prisma.beatLike.count({ where: { beatId } });
+    return { beatId, liked, likeCount };
+  }
+
+  async toggleProducerFavorite(handle: string, userId: string) {
+    const normalizedHandle = this.identity.slugify(decodeURIComponent(handle));
+    const producer = await this.prisma.user.findFirst({
+      where: { isActive: true, role: 'PRODUCER', username: normalizedHandle },
+      select: { id: true, displayName: true },
+    });
+    if (!producer) throw new NotFoundException('Productor no encontrado.');
+    const existing = await this.prisma.producerFavorite.findUnique({ where: { userId_producerId: { userId, producerId: producer.id } } });
+    const favorited = existing
+      ? (await this.prisma.producerFavorite.delete({ where: { id: existing.id } }), false)
+      : (await this.prisma.producerFavorite.create({ data: { userId, producerId: producer.id } }), true);
+    return { producerId: producer.id, favorited, displayName: producer.displayName };
+  }
+
+  async trackEvent(beatId: string, dto: TrackBeatEventDto) {
+    const beat = await this.prisma.beat.findFirst({
+      where: {
+        id: beatId,
+        status: BeatStatus.PUBLISHED,
+        OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
+        owner: { isActive: true, role: 'PRODUCER' },
+      },
+      select: { id: true, ownerId: true, title: true },
+    });
+    if (!beat) throw new NotFoundException('Beat no encontrado.');
+
+    await this.prisma.beatEvent.create({
+      data: {
+        beatId,
+        type: dto.type,
+        visitorId: dto.visitorId,
+        sessionId: dto.sessionId,
+        ...(dto.metadata ? { metadata: dto.metadata as Prisma.InputJsonValue } : {}),
+      },
+    });
+
+    if (dto.type === 'FREE_DOWNLOAD') {
+      await this.prisma.notification.create({
+        data: {
+          userId: beat.ownerId,
+          type: 'FREE_DOWNLOAD',
+          title: 'Nueva descarga gratuita',
+          message: `Alguien descargó "${beat.title}".`,
+          entityId: beat.id,
+        },
+      });
+    }
+    return { ok: true };
+  }
+
+  async attachFile(ownerId: string, beatId: string, dto: AttachBeatFileDto) {
+    const beat = await this.prisma.beat.findFirst({ where: { id: beatId, ownerId }, select: { id: true } });
+    if (!beat) throw new NotFoundException('Beat no encontrado.');
+    const asset = await this.prisma.fileAsset.findFirst({
+      where: { id: dto.assetId, ownerId, status: FileAssetStatus.READY },
+    });
+    if (!asset) throw new NotFoundException('Archivo no encontrado o todavía no está listo.');
+    const allowedKinds: Record<BeatFileRole, FileAssetKind[]> = {
+      MASTER: [FileAssetKind.AUDIO],
+      STEMS: [FileAssetKind.STEMS],
+      MIDI: [FileAssetKind.MIDI],
+      LICENSE: [FileAssetKind.DOCUMENT],
+      OTHER: [FileAssetKind.STEMS, FileAssetKind.MIDI, FileAssetKind.DOCUMENT],
+    };
+    if (!allowedKinds[dto.role].includes(asset.kind)) {
+      throw new BadRequestException('El tipo de archivo no coincide con el rol elegido.');
+    }
+    return this.prisma.beatFile.upsert({
+      where: { beatId_assetId: { beatId, assetId: dto.assetId } },
+      update: { role: dto.role, label: dto.label?.trim() || null, sortOrder: dto.sortOrder ?? 0 },
+      create: { beatId, assetId: dto.assetId, role: dto.role, label: dto.label?.trim() || null, sortOrder: dto.sortOrder ?? 0 },
+      include: { asset: true },
+    });
+  }
+
+  async listFiles(ownerId: string, beatId: string) {
+    const beat = await this.prisma.beat.findFirst({ where: { id: beatId, ownerId }, select: { id: true } });
+    if (!beat) throw new NotFoundException('Beat no encontrado.');
+    const files = await this.prisma.beatFile.findMany({
+      where: { beatId },
+      orderBy: [{ role: 'asc' }, { sortOrder: 'asc' }],
+      include: { asset: true },
+    });
+    return Promise.all(files.map(async (file) => ({
+      id: file.id,
+      role: file.role,
+      label: file.label,
+      sortOrder: file.sortOrder,
+      asset: await this.files.withUrl(file.asset),
+    })));
+  }
+
+  async requestFreeDownload(beatId: string, name: string, email: string) {
+    const beat = await this.prisma.beat.findFirst({
+      where: {
+        id: beatId,
+        status: BeatStatus.PUBLISHED,
+        OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
+        freeDownloadEnabled: true,
+        owner: { isActive: true, role: 'PRODUCER' },
+      },
+      include: { audioAsset: true, licenses: { where: { enabled: true } } },
+    });
+    if (!beat) throw new NotFoundException('La descarga gratuita no está disponible.');
+    if (beat.audioAsset.status !== FileAssetStatus.READY) {
+      throw new BadRequestException('El archivo todavía no está disponible para descargar.');
+    }
+    const freeDownloadLicense =
+      beat.freeDownloadMode === FreeDownloadMode.COMMERCIAL
+        ? beat.licenses.find(
+            (license) => license.priceCents === 0 && license.commercialUse && !license.exclusive,
+          )
+        : null;
+    if (beat.freeDownloadMode === FreeDownloadMode.COMMERCIAL && !freeDownloadLicense) {
+      throw new BadRequestException('La licencia comercial gratuita no está configurada.');
+    }
+
+    await this.prisma.freeDownloadLead.create({
+      data: { beatId, name: name.trim(), email: email.trim().toLowerCase() },
+    });
+    const file = await this.files.withUrl(beat.audioAsset);
+    const downloadUrl = file.audioUrl ?? null;
+    const delivery = downloadUrl
+      ? await this.identity.sendFreeDownload(
+          email.trim().toLowerCase(),
+          name.trim(),
+          beat.title,
+          downloadUrl,
+        )
+      : 'development';
+    return {
+      beatId,
+      fileName: beat.audioAsset.originalName,
+      downloadUrl,
+      delivery,
+      freeDownloadMode: beat.freeDownloadMode,
+      licenseId: freeDownloadLicense?.id ?? null,
+      message:
+        delivery === 'resend'
+          ? 'Te enviamos el enlace de descarga a tu email.'
+          : 'La descarga está lista. Guardamos tu nombre y email para que el productor pueda contactarte.',
+    };
+  }
+
+  async updateStatus(
+    ownerId: string,
+    id: string,
+    status: BeatStatus,
+    scheduledAtInput?: string | null,
+  ): Promise<BeatView> {
+    const beat = await this.prisma.beat.findFirst({
+      where: { id, ownerId },
+      include: { licenses: true },
+    });
+    if (!beat) throw new NotFoundException('Beat no encontrado.');
+    if (status === BeatStatus.PUBLISHED && !beat.licenses.some((license) => license.enabled)) {
+      throw new BadRequestException('Un beat publicado necesita al menos una licencia.');
+    }
+    if (status === BeatStatus.PUBLISHED) {
+      this.assertFreeDownloadConfiguration(
+        beat.freeDownloadEnabled,
+        beat.freeDownloadMode,
+        beat.licenses,
+      );
+    }
+    const scheduledAt = this.validateScheduledAt(
+      status === BeatStatus.PUBLISHED ? scheduledAtInput : null,
+      status,
+    );
+    const updated = await this.prisma.beat.update({
+      where: { id },
+      data: { status, scheduledAt },
+      include: { licenses: { orderBy: { sortOrder: 'asc' } }, audioAsset: true, coverAsset: true },
+    });
+    return this.toView(updated);
+  }
+
+  async update(ownerId: string, id: string, dto: UpdateBeatDto): Promise<BeatView> {
+    const existing = await this.prisma.beat.findFirst({
+      where: { id, ownerId },
+      include: { licenses: true },
+    });
+    if (!existing) throw new NotFoundException('Beat no encontrado.');
+
+    const nextStatus = dto.status ?? existing.status;
+    const nextScheduledAt =
+      nextStatus === BeatStatus.PUBLISHED
+        ? dto.scheduledAt !== undefined
+          ? dto.scheduledAt
+          : existing.scheduledAt
+        : null;
+    const scheduledAt = this.validateScheduledAt(nextScheduledAt, nextStatus);
+    const licenses = dto.licenses ?? existing.licenses;
+    if (nextStatus === BeatStatus.PUBLISHED && !licenses.some((license) => license.enabled)) {
+      throw new BadRequestException('Un beat publicado necesita al menos una licencia.');
+    }
+    const freeDownloadEnabled = dto.freeDownloadEnabled ?? existing.freeDownloadEnabled;
+    const freeDownloadMode = dto.freeDownloadMode ?? existing.freeDownloadMode;
+    this.assertFreeDownloadConfiguration(freeDownloadEnabled, freeDownloadMode, licenses);
+
+    const assetIds = [dto.audioAssetId, dto.coverAssetId].filter((assetId): assetId is string =>
+      Boolean(assetId),
+    );
+    if (assetIds.length > 0) {
+      const assets = await this.prisma.fileAsset.findMany({
+        where: { ownerId, id: { in: assetIds }, status: FileAssetStatus.READY },
+      });
+      if (dto.audioAssetId) {
+        const audio = assets.find((asset) => asset.id === dto.audioAssetId);
+        if (!audio || audio.kind !== FileAssetKind.AUDIO)
+          throw new BadRequestException('El audio debe estar subido y listo.');
+        const linkedAudio = await this.prisma.beat.findFirst({
+          where: { audioAssetId: audio.id, id: { not: id } },
+          select: { id: true },
+        });
+        if (linkedAudio) throw new BadRequestException('Ese audio ya está asociado a otro beat.');
+      }
+      if (dto.coverAssetId) {
+        const cover = assets.find((asset) => asset.id === dto.coverAssetId);
+        if (!cover || cover.kind !== FileAssetKind.IMAGE)
+          throw new BadRequestException('La portada debe ser una imagen subida por vos.');
+        const linkedCover = await this.prisma.beat.findFirst({
+          where: { coverAssetId: cover.id, id: { not: id } },
+          select: { id: true },
+        });
+        if (linkedCover) throw new BadRequestException('Esa portada ya está asociada a otro beat.');
+      }
+    }
+
+    const updated = await this.prisma.$transaction(async (transaction) => {
+      if (dto.licenses) await transaction.beatLicense.deleteMany({ where: { beatId: id } });
+      return transaction.beat.update({
+        where: { id },
+        data: {
+          ...(dto.audioAssetId ? { audioAssetId: dto.audioAssetId } : {}),
+          ...(dto.coverAssetId !== undefined ? { coverAssetId: dto.coverAssetId } : {}),
+          ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
+          ...(dto.description !== undefined
+            ? { description: dto.description?.trim() || null }
+            : {}),
+          ...(dto.tags !== undefined
+            ? {
+                tags: [...new Set(dto.tags.map((tag) => tag.trim().toLowerCase()).filter(Boolean))],
+              }
+            : {}),
+          ...(dto.genre !== undefined ? { genre: dto.genre?.trim() || null } : {}),
+          ...(dto.mood !== undefined ? { mood: dto.mood?.trim() || null } : {}),
+          ...(dto.bpm !== undefined ? { bpm: dto.bpm } : {}),
+          ...(dto.musicalKey !== undefined ? { musicalKey: dto.musicalKey?.trim() || null } : {}),
+          ...(dto.status !== undefined ? { status: dto.status } : {}),
+          scheduledAt,
+          ...(dto.freeDownloadEnabled !== undefined
+            ? { freeDownloadEnabled: dto.freeDownloadEnabled }
+            : {}),
+          ...(dto.freeDownloadMode !== undefined ? { freeDownloadMode: dto.freeDownloadMode } : {}),
+          ...(dto.licenses
+            ? {
+                licenses: {
+                  create: dto.licenses.map((license, index) => ({
+                    ...license,
+                    sortOrder: license.sortOrder ?? index,
+                  })),
+                },
+              }
+            : {}),
+        },
+        include: {
+          licenses: { orderBy: { sortOrder: 'asc' } },
+          audioAsset: true,
+          coverAsset: true,
+        },
+      });
+    });
+    return this.toView(updated);
+  }
+
+  private async toView(beat: BeatWithAssets): Promise<BeatView> {
+    const [audioUrl, imageUrl] = await Promise.all([
+      this.signedUrl(beat.audioAsset),
+      beat.coverAsset ? this.signedUrl(beat.coverAsset) : Promise.resolve(null),
+    ]);
+    const licenses = beat.licenses.map((license): BeatLicenseView => ({
+      id: license.id,
+      type: license.type,
+      name: license.name,
+      priceCents: license.priceCents,
+      deliveryFormat: license.deliveryFormat,
+      maxStreams: license.maxStreams,
+      maxDownloads: license.maxDownloads,
+      maxVideos: license.maxVideos,
+      commercialUse: license.commercialUse,
+      exclusive: license.exclusive,
+      terms: license.terms,
+      requiresCredit: license.requiresCredit,
+      enabled: license.enabled,
+      sortOrder: license.sortOrder,
+    }));
+    const freeDownloadLicense =
+      beat.freeDownloadEnabled && beat.freeDownloadMode === FreeDownloadMode.COMMERCIAL
+        ? (licenses.find(
+            (license) =>
+              license.enabled &&
+              license.priceCents === 0 &&
+              license.commercialUse &&
+              !license.exclusive,
+          ) ?? null)
+        : null;
+    return {
+      id: beat.id,
+      title: beat.title,
+      description: beat.description,
+      tags: beat.tags,
+      genre: beat.genre,
+      mood: beat.mood,
+      bpm: beat.bpm,
+      musicalKey: beat.musicalKey,
+      status: beat.status,
+      scheduledAt: beat.scheduledAt?.toISOString() ?? null,
+      freeDownloadEnabled: beat.freeDownloadEnabled,
+      freeDownloadMode: beat.freeDownloadMode,
+      likeCount: beat._count?.likes ?? 0,
+      createdAt: beat.createdAt.toISOString(),
+      updatedAt: beat.updatedAt.toISOString(),
+      audio: {
+        id: beat.audioAsset.id,
+        originalName: beat.audioAsset.originalName,
+        extension: beat.audioAsset.extension,
+        sizeBytes: beat.audioAsset.sizeBytes,
+        audioUrl,
+      },
+      cover:
+        beat.coverAsset && imageUrl
+          ? { id: beat.coverAsset.id, originalName: beat.coverAsset.originalName, imageUrl }
+          : null,
+      licenses,
+      freeDownloadLicense,
+    };
+  }
+
+  private validateScheduledAt(
+    scheduledAtInput: string | Date | null | undefined,
+    status: BeatStatus,
+  ): Date | null {
+    if (scheduledAtInput === null || scheduledAtInput === undefined) return null;
+    if (status !== BeatStatus.PUBLISHED) {
+      throw new BadRequestException('Solo se puede programar la publicación de un beat.');
+    }
+    const scheduledAt =
+      scheduledAtInput instanceof Date ? scheduledAtInput : new Date(scheduledAtInput);
+    if (Number.isNaN(scheduledAt.getTime())) {
+      throw new BadRequestException('La fecha de publicación programada no es válida.');
+    }
+    if (scheduledAt.getTime() < Date.now()) {
+      throw new BadRequestException(
+        'La fecha de publicación no puede ser anterior al momento actual.',
+      );
+    }
+    return scheduledAt;
+  }
+
+  private assertFreeDownloadConfiguration(
+    freeDownloadEnabled: boolean,
+    freeDownloadMode: FreeDownloadMode,
+    licenses: Array<
+      Pick<BeatLicense, 'priceCents' | 'commercialUse' | 'exclusive'> & {
+        enabled?: boolean;
+      }
+    >,
+  ) {
+    if (!freeDownloadEnabled || freeDownloadMode !== FreeDownloadMode.COMMERCIAL) return;
+    const hasCommercialFreeLicense = licenses.some(
+      (license) =>
+        license.enabled !== false &&
+        license.priceCents === 0 &&
+        license.commercialUse &&
+        !license.exclusive,
+    );
+    if (!hasCommercialFreeLicense) {
+      throw new BadRequestException(
+        'La descarga comercial gratuita necesita una licencia habilitada a USD 0, no exclusiva y con uso comercial.',
+      );
+    }
+  }
+
+  private async signedUrl(asset: FileAsset): Promise<string> {
+    const endpoint = this.config.get<string>('r2.endpoint');
+    const accessKeyId = this.config.get<string>('r2.accessKeyId');
+    const secretAccessKey = this.config.get<string>('r2.secretAccessKey');
+    const bucket = this.config.getOrThrow<string>('r2.bucket');
+    if (!endpoint || !accessKeyId || !secretAccessKey)
+      throw new BadRequestException('El almacenamiento R2 no está configurado.');
+    return getSignedUrl(
+      this.files.getClientForPresign(),
+      new GetObjectCommand({ Bucket: bucket, Key: asset.objectKey }),
+      { expiresIn: this.config.get<number>('r2.presignTtlSeconds') ?? 900 },
+    );
+  }
+}

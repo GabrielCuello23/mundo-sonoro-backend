@@ -1,0 +1,60 @@
+export default () => ({
+  app: {
+    nodeEnv: process.env.NODE_ENV ?? 'development',
+    port: Number(process.env.PORT ?? 3000),
+    apiPrefix: process.env.API_PREFIX ?? 'api/v1',
+    docsPath: process.env.DOCS_PATH ?? 'docs',
+    corsOrigins: (process.env.CORS_ORIGINS ?? 'http://localhost:3001')
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean),
+  },
+  database: {
+    url: process.env.DATABASE_URL,
+  },
+  redis: {
+    url: process.env.REDIS_URL,
+  },
+  auth: {
+    jwtSecret: process.env.JWT_SECRET ?? 'local-development-secret-change-me',
+    sessionCookieName: process.env.SESSION_COOKIE_NAME ?? 'mundo_sonoro_session',
+    sessionTtlSeconds: Number(process.env.SESSION_TTL_SECONDS ?? 60 * 60 * 24 * 7),
+    exposeDevCode: process.env.AUTH_EXPOSE_DEV_CODE === 'true',
+    successRedirect: process.env.AUTH_SUCCESS_REDIRECT ?? 'http://localhost:5173/',
+  },
+  email: {
+    resendApiKey: process.env.RESEND_API_KEY,
+    from: process.env.EMAIL_FROM ?? 'Mundo Sonoro <onboarding@resend.dev>',
+  },
+  r2: {
+    endpoint: process.env.R2_ENDPOINT,
+    bucket: process.env.R2_BUCKET,
+    accessKeyId: process.env.R2_ACCESS_KEY_ID,
+    secretAccessKey: process.env.R2_SECRET_ACCESS_KEY,
+    presignTtlSeconds: Number(process.env.R2_PRESIGN_TTL_SECONDS ?? 900),
+  },
+  google: {
+    clientId: process.env.GOOGLE_CLIENT_ID,
+    clientSecret: process.env.GOOGLE_CLIENT_SECRET,
+    redirectUri:
+      process.env.GOOGLE_REDIRECT_URI ?? 'http://localhost:3001/api/v1/auth/google/callback',
+  },
+  mercadopago: {
+    appId: process.env.MERCADOPAGO_APP_ID,
+    clientSecret: process.env.MERCADOPAGO_CLIENT_SECRET,
+    publicKey: process.env.MERCADOPAGO_PUBLIC_KEY,
+    accessToken: process.env.MERCADOPAGO_ACCESS_TOKEN,
+    environment: process.env.MERCADOPAGO_ENVIRONMENT ?? 'test',
+    currencyId: process.env.MERCADOPAGO_CURRENCY_ID ?? 'ARS',
+    marketplaceFeePercent: Number(process.env.MERCADOPAGO_MARKETPLACE_FEE_PERCENT ?? 10),
+    encryptionKey: process.env.MERCADOPAGO_ENCRYPTION_KEY,
+    oauthRedirectUri:
+      process.env.MERCADOPAGO_OAUTH_REDIRECT_URI ??
+      'http://localhost:3001/api/v1/payments/mercadopago/oauth/callback',
+    frontendProfileRedirect:
+      process.env.MERCADOPAGO_FRONTEND_PROFILE_REDIRECT ?? 'http://localhost:5173/settings/profile',
+    frontendCheckoutUrl:
+      process.env.MERCADOPAGO_FRONTEND_CHECKOUT_URL ?? 'http://localhost:3000/subscribe',
+    webhookUrl: process.env.MERCADOPAGO_WEBHOOK_URL,
+  },
+});
