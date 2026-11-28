@@ -1,0 +1,73 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: mundo-sonoro-postgres
+    environment:
+      POSTGRES_DB: mundo_sonoro
+      POSTGRES_USER: mundo_sonoro
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - mundo_sonoro_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mundo_sonoro -d mundo_sonoro"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: mundo-sonoro-redis
+    volumes:
+      - mundo_sonoro_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    build:
+      context: .
+      target: build
+    environment:
+      DATABASE_URL: postgresql://mundo_sonoro:${POSTGRES_PASSWORD}@postgres:5432/mundo_sonoro?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["npm", "run", "db:deploy"]
+    restart: "no"
+
+  api:
+    env_file:
+      - .env.deploy
+    build:
+      context: .
+      target: production
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      API_PREFIX: api/v1
+      DOCS_PATH: docs
+      DATABASE_URL: postgresql://mundo_sonoro:${POSTGRES_PASSWORD}@postgres:5432/mundo_sonoro?schema=public
+      REDIS_URL: redis://redis:6379
+      AUTH_EXPOSE_DEV_CODE: "false"
+      JWT_SECRET: ${JWT_SECRET}
+      CORS_ORIGINS: ${CORS_ORIGINS}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI}
+      AUTH_SUCCESS_REDIRECT: ${AUTH_SUCCESS_REDIRECT}
+    ports:
+      - "127.0.0.1:3001:3001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    command: ["sh", "-c", "npm run db:deploy && node dist/src/main.js"]
+
+volumes:
+  mundo_sonoro_postgres_data:
+  mundo_sonoro_redis_data:
