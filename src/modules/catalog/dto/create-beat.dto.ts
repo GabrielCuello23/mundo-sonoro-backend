@@ -61,6 +61,10 @@ export class CreateBeatLicenseDto {
   exclusive!: boolean;
 
   @IsOptional()
+  @IsBoolean()
+  includesStems?: boolean;
+
+  @IsOptional()
   @IsString()
   @MaxLength(10000)
   terms?: string;
@@ -68,6 +72,11 @@ export class CreateBeatLicenseDto {
   @IsOptional()
   @IsBoolean()
   requiresCredit?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(24)
+  contractVersion?: string;
 
   @IsOptional()
   @IsBoolean()

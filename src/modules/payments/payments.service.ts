@@ -69,8 +69,11 @@ type PurchaseLine = {
   maxVideos: number | null;
   commercialUse: boolean;
   exclusive: boolean;
+  includesStems: boolean;
   requiresCredit: boolean;
   terms: string | null;
+  licenseVersion: number;
+  contractVersion: string;
   fileNames: string[];
 };
 
@@ -485,11 +488,17 @@ export class PaymentsService {
               maxVideos: line.maxVideos,
               commercialUse: line.commercialUse,
               exclusive: line.exclusive,
+              includesStems: line.includesStems,
               requiresCredit: line.requiresCredit,
               licenseTermsSnapshot: line.terms,
+              licenseVersion: line.licenseVersion,
+              contractVersionSnapshot: line.contractVersion,
               contract: {
                 create: {
                   status: PurchaseContractStatus.PENDING,
+                  version: line.licenseVersion,
+                  licenseVersion: line.licenseVersion,
+                  contractVersion: line.contractVersion,
                   installments: dto.installments,
                   acceptedAt,
                   content,
@@ -560,6 +569,7 @@ export class PaymentsService {
         });
       if (paymentStatus === PaymentStatus.APPROVED) {
         await this.activateContracts(order.id);
+        await this.lockExclusivePurchases(order.id);
         await this.rewards.awardReferralForPaidOrder(order.id);
       }
       return {
@@ -648,6 +658,8 @@ export class PaymentsService {
         licenseNameSnapshot: license.name,
         licenseKindSnapshot: license.kind,
         licenseTermsSnapshot: license.terms,
+        licenseVersionSnapshot: license.version,
+        contractVersionSnapshot: license.contractVersion,
         profitShareBps: license.profitShareBps,
         publishingShareBps: license.publishingShareBps,
         accessTokenHash: purchaseAccessToken
@@ -656,6 +668,9 @@ export class PaymentsService {
         contract: {
           create: {
             status: PurchaseContractStatus.PENDING,
+            version: license.version,
+            licenseVersion: license.version,
+            contractVersion: license.contractVersion,
             content: this.digitalProductContract(
               product,
               license,
@@ -1379,6 +1394,7 @@ export class PaymentsService {
       });
     if (paymentStatus === PaymentStatus.APPROVED) {
       await this.activateContracts(order.id);
+      await this.lockExclusivePurchases(order.id);
       if (!wasAlreadyPaid) await this.rewards.awardReferralForPaidOrder(order.id);
     }
     if (paymentStatus === PaymentStatus.REFUNDED || paymentStatus === PaymentStatus.CHARGED_BACK)
@@ -1486,8 +1502,11 @@ export class PaymentsService {
       maxVideos: number | null;
       commercialUse: boolean;
       exclusive: boolean;
+      includesStems: boolean;
       requiresCredit: boolean;
       terms: string | null;
+      version: number;
+      contractVersion: string;
     },
     fileNames: string[],
   ): PurchaseLine {
@@ -1503,8 +1522,11 @@ export class PaymentsService {
       maxVideos: license.maxVideos,
       commercialUse: license.commercialUse,
       exclusive: license.exclusive,
+      includesStems: license.includesStems,
       requiresCredit: license.requiresCredit,
       terms: license.terms,
+      licenseVersion: license.version,
+      contractVersion: license.contractVersion,
       fileNames,
     };
   }
@@ -1534,8 +1556,11 @@ export class PaymentsService {
       maxVideos: number | null;
       commercialUse: boolean;
       exclusive: boolean;
+      includesStems: boolean;
       terms: string | null;
       requiresCredit: boolean;
+      version: number;
+      contractVersion: string;
     },
   ) {
     const snapshot =
@@ -1557,11 +1582,17 @@ export class PaymentsService {
           ? snapshot.commercialUse
           : current.commercialUse,
       exclusive: typeof snapshot.exclusive === 'boolean' ? snapshot.exclusive : current.exclusive,
+      includesStems:
+        typeof snapshot.includesStems === 'boolean'
+          ? snapshot.includesStems
+          : current.includesStems,
       terms: typeof snapshot.terms === 'string' ? snapshot.terms : current.terms,
       requiresCredit:
         typeof snapshot.requiresCredit === 'boolean'
           ? snapshot.requiresCredit
           : current.requiresCredit,
+      version: current.version,
+      contractVersion: String(snapshot.contractVersion ?? current.contractVersion),
     };
   }
 
@@ -1578,6 +1609,8 @@ export class PaymentsService {
       'CONTRATO DE LICENCIA DE BEAT — MUNDO SONORO',
       `Beat: ${line.title}`,
       `Licencia: ${line.licenseName}`,
+      `Versión de licencia: ${line.licenseVersion}`,
+      `Versión legal del contrato: ${line.contractVersion}`,
       `Comprador: ${buyerEmail.trim().toLowerCase()}`,
       `Fecha de generación: ${generatedAt.toISOString()}`,
       `Precio: ${(line.priceCents / 100).toFixed(2)} ${currency}`,
@@ -1588,6 +1621,7 @@ export class PaymentsService {
       `Videos máximos: ${limit(line.maxVideos)}`,
       `Uso comercial: ${line.commercialUse ? 'Sí' : 'No'}`,
       `Exclusiva: ${line.exclusive ? 'Sí' : 'No'}`,
+      `Incluye stems: ${line.includesStems ? 'Sí' : 'No'}`,
       `Requiere crédito: ${line.requiresCredit ? 'Sí' : 'No'}`,
       '',
       'ARCHIVOS ENTREGADOS:',
@@ -1622,6 +1656,45 @@ export class PaymentsService {
     await this.prisma.purchaseContract.updateMany({
       where: { orderItem: { orderId } },
       data: { status: PurchaseContractStatus.ACTIVE },
+    });
+  }
+
+  private async lockExclusivePurchases(orderId: string): Promise<void> {
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      select: {
+        items: { select: { beatId: true, exclusive: true, licenseId: true } },
+      },
+    });
+    const exclusiveItems = order?.items.filter((item) => item.exclusive) ?? [];
+    if (exclusiveItems.length === 0) return;
+    const lockedAt = new Date();
+    await this.prisma.$transaction(async (transaction) => {
+      for (const item of exclusiveItems) {
+        const locked = await transaction.beat.updateMany({
+          where: { id: item.beatId, exclusiveSoldAt: null },
+          data: { exclusiveSoldAt: lockedAt },
+        });
+        if (locked.count === 0) continue;
+        await transaction.beatLicense.updateMany({
+          where: { beatId: item.beatId },
+          data: { enabled: false },
+        });
+        await transaction.auditLog.create({
+          data: {
+            userId: (
+              await transaction.beat.findUnique({
+                where: { id: item.beatId },
+                select: { ownerId: true },
+              })
+            )?.ownerId,
+            action: 'BEAT_EXCLUSIVE_SALE_LOCKED',
+            entityType: 'BEAT_LICENSE',
+            entityId: item.licenseId,
+            metadata: { beatId: item.beatId, orderId, lockedAt: lockedAt.toISOString() },
+          },
+        });
+      }
     });
   }
 
@@ -1869,6 +1942,8 @@ export class PaymentsService {
       profitShareBps: number;
       publishingShareBps: number;
       terms: string | null;
+      version: number;
+      contractVersion: string;
     },
     collaborators: Array<{
       name: string;
@@ -1895,6 +1970,8 @@ export class PaymentsService {
       `Producto: ${product.title}`,
       `Cantidad de sonidos declarada: ${product.soundCount ?? 0}`,
       `Licencia: ${license.name}`,
+      `Versión de licencia: ${license.version}`,
+      `Versión legal del contrato: ${license.contractVersion}`,
       `Modalidad: ${license.kind === SoundKitLicenseKind.FUTURE_PARTICIPATION ? 'participación futura' : 'royalty-free'}`,
       `Precio: ${license.priceCents} centavos de la moneda de la orden`,
       '',

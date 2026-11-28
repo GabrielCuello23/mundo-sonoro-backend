@@ -238,8 +238,12 @@ export class ProductsService {
           : {}),
         ...(dto.commercialUse !== undefined ? { commercialUse: dto.commercialUse } : {}),
         ...(dto.requiresCredit !== undefined ? { requiresCredit: dto.requiresCredit } : {}),
+        ...(dto.contractVersion !== undefined
+          ? { contractVersion: dto.contractVersion.trim() || '1.0' }
+          : {}),
         ...(dto.enabled !== undefined ? { enabled: dto.enabled } : {}),
         ...(dto.sortOrder !== undefined ? { sortOrder: dto.sortOrder } : {}),
+        version: { increment: 1 },
       },
     });
   }
@@ -354,6 +358,9 @@ export class ProductsService {
         minimumPriceCents: dto.minimumPriceCents,
         deliveryDays: dto.deliveryDays,
         revisionsIncluded: dto.revisionsIncluded,
+        licenseName: dto.licenseName?.trim() || 'Licencia de servicio',
+        licenseTerms: dto.licenseTerms?.trim() || null,
+        contractVersion: dto.contractVersion?.trim() || '1.0',
         packages: dto.packages as Prisma.InputJsonValue | undefined,
         includes: dto.includes.map((value) => value.trim()).filter(Boolean),
         status: dto.status ?? ServiceOfferingStatus.DRAFT,
@@ -372,6 +379,10 @@ export class ProductsService {
 
   async updateServiceOffering(ownerId: string, id: string, dto: UpdateServiceOfferingDto) {
     await this.findOwnedService(ownerId, id);
+    const licenseChanged =
+      dto.licenseName !== undefined ||
+      dto.licenseTerms !== undefined ||
+      dto.contractVersion !== undefined;
     const offering = await this.prisma.serviceOffering.update({
       where: { id },
       data: {
@@ -388,6 +399,14 @@ export class ProductsService {
         ...(dto.revisionsIncluded !== undefined
           ? { revisionsIncluded: dto.revisionsIncluded }
           : {}),
+        ...(dto.licenseName !== undefined ? { licenseName: dto.licenseName.trim() } : {}),
+        ...(dto.licenseTerms !== undefined
+          ? { licenseTerms: dto.licenseTerms?.trim() || null }
+          : {}),
+        ...(dto.contractVersion !== undefined
+          ? { contractVersion: dto.contractVersion.trim() || '1.0' }
+          : {}),
+        ...(licenseChanged ? { licenseVersion: { increment: 1 } } : {}),
         ...(dto.includes !== undefined
           ? { includes: dto.includes.map((value) => value.trim()).filter(Boolean) }
           : {}),
@@ -462,6 +481,10 @@ export class ProductsService {
         agreedPriceCents,
         deliveryDays: offering.deliveryDays,
         revisionsIncluded: offering.revisionsIncluded,
+        licenseNameSnapshot: offering.licenseName,
+        licenseTermsSnapshot: offering.licenseTerms,
+        licenseVersionSnapshot: offering.licenseVersion,
+        contractVersionSnapshot: offering.contractVersion,
         files: assetIds.length ? { create: assetIds.map((assetId) => ({ assetId })) } : undefined,
       },
       include: { offering: true, files: { include: { asset: true } } },
@@ -790,6 +813,10 @@ export class ProductsService {
       currency: offering.currency,
       deliveryDays: offering.deliveryDays,
       revisionsIncluded: offering.revisionsIncluded,
+      licenseName: offering.licenseName,
+      licenseTerms: offering.licenseTerms,
+      licenseVersion: offering.licenseVersion,
+      contractVersion: offering.contractVersion,
       packages: offering.packages,
       includes: offering.includes,
       status: offering.status,
@@ -863,6 +890,7 @@ export class ProductsService {
       publishingShareBps: license.publishingShareBps ?? 0,
       commercialUse: license.commercialUse ?? true,
       requiresCredit: license.requiresCredit ?? false,
+      contractVersion: license.contractVersion?.trim() || '1.0',
       enabled: license.enabled ?? true,
       sortOrder: license.sortOrder ?? index,
     }));

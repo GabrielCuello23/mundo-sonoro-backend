@@ -49,6 +49,7 @@ export interface BeatView {
   createdAt: string;
   updatedAt: string;
   freeDownloadEnabled: boolean;
+  exclusiveSoldAt: string | null;
   likeCount: number;
   audio: {
     id: string;
@@ -73,10 +74,13 @@ type BeatLicenseView = {
   maxVideos: number | null;
   commercialUse: boolean;
   exclusive: boolean;
+  includesStems: boolean;
   terms: string | null;
   requiresCredit: boolean;
   enabled: boolean;
   sortOrder: number;
+  version: number;
+  contractVersion: string;
 };
 
 export interface PublicCatalogBeatView extends BeatView {
@@ -120,10 +124,12 @@ export class CatalogService {
           maxVideos: item.maxVideos,
           commercialUse: item.commercialUse,
           exclusive: item.exclusive,
+          includesStems: item.includesStems,
           terms: item.terms ?? undefined,
           requiresCredit: item.requiresCredit,
           enabled: item.enabled,
           sortOrder: item.sortOrder,
+          contractVersion: item.contractVersion,
         }));
       }
     }
@@ -336,6 +342,7 @@ export class CatalogService {
       secondaryColor: string;
       seoTitle: string | null;
       seoDescription: string | null;
+      document: unknown | null;
     } | null;
     beats: BeatView[];
     bundles: Array<{
@@ -372,6 +379,7 @@ export class CatalogService {
             secondaryColor: true,
             seoTitle: true,
             seoDescription: true,
+            document: true,
           },
         },
         producerSubscription: {
@@ -411,6 +419,7 @@ export class CatalogService {
               secondaryColor: true,
               seoTitle: true,
               seoDescription: true,
+              document: true,
             },
           },
           producerSubscription: {
@@ -506,6 +515,7 @@ export class CatalogService {
       secondaryColor: string;
       seoTitle: string | null;
       seoDescription: string | null;
+      document: unknown | null;
     } | null;
     producerSubscription: {
       plan: 'MONTHLY' | 'PRO';
@@ -785,6 +795,9 @@ export class CatalogService {
         : null;
     const scheduledAt = this.validateScheduledAt(nextScheduledAt, nextStatus);
     const licenses = dto.licenses ?? existing.licenses;
+    if (existing.exclusiveSoldAt && dto.licenses?.some((license) => license.enabled !== false)) {
+      throw new BadRequestException('Este beat quedó bloqueado por una venta exclusiva.');
+    }
     if (nextStatus === BeatStatus.PUBLISHED && !licenses.some((license) => license.enabled)) {
       throw new BadRequestException('Un beat publicado necesita al menos una licencia.');
     }
@@ -822,7 +835,46 @@ export class CatalogService {
     }
 
     const updated = await this.prisma.$transaction(async (transaction) => {
-      if (dto.licenses) await transaction.beatLicense.deleteMany({ where: { beatId: id } });
+      if (dto.licenses) {
+        const nextTypes = dto.licenses.map((license) => license.type);
+        for (const current of existing.licenses) {
+          if (!nextTypes.includes(current.type) && current.enabled) {
+            await transaction.beatLicense.update({
+              where: { id: current.id },
+              data: { enabled: false, version: { increment: 1 } },
+            });
+          }
+        }
+        for (const [index, license] of dto.licenses.entries()) {
+          const current = existing.licenses.find((candidate) => candidate.type === license.type);
+          const data = {
+            type: license.type,
+            name: license.name.trim(),
+            priceCents: license.priceCents,
+            deliveryFormat: license.deliveryFormat.trim(),
+            maxStreams: license.maxStreams ?? null,
+            maxDownloads: license.maxDownloads ?? null,
+            maxVideos: license.maxVideos ?? null,
+            commercialUse: license.commercialUse,
+            exclusive: license.exclusive,
+            includesStems: license.includesStems ?? current?.includesStems ?? false,
+            terms: license.terms?.trim() || null,
+            requiresCredit: license.requiresCredit ?? true,
+            enabled: license.enabled ?? true,
+            sortOrder: license.sortOrder ?? index,
+            contractVersion: license.contractVersion?.trim() || current?.contractVersion || '1.0',
+          };
+          if (!current) {
+            await transaction.beatLicense.create({ data: { beatId: id, ...data } });
+          } else {
+            const changed = this.licenseChanged(current, data);
+            await transaction.beatLicense.update({
+              where: { id: current.id },
+              data: { ...data, version: changed ? { increment: 1 } : current.version },
+            });
+          }
+        }
+      }
       return transaction.beat.update({
         where: { id },
         data: {
@@ -847,16 +899,6 @@ export class CatalogService {
             ? { freeDownloadEnabled: dto.freeDownloadEnabled }
             : {}),
           ...(dto.freeDownloadMode !== undefined ? { freeDownloadMode: dto.freeDownloadMode } : {}),
-          ...(dto.licenses
-            ? {
-                licenses: {
-                  create: dto.licenses.map((license, index) => ({
-                    ...license,
-                    sortOrder: license.sortOrder ?? index,
-                  })),
-                },
-              }
-            : {}),
         },
         include: {
           licenses: { orderBy: { sortOrder: 'asc' } },
@@ -865,7 +907,64 @@ export class CatalogService {
         },
       });
     });
+    if (dto.licenses) {
+      await this.prisma.auditLog.create({
+        data: {
+          userId: ownerId,
+          action: 'BEAT_LICENSES_UPDATED',
+          entityType: 'BEAT_LICENSE',
+          entityId: id,
+          metadata: {
+            beatId: id,
+            versions: updated.licenses.map((license) => ({
+              type: license.type,
+              version: license.version,
+              contractVersion: license.contractVersion,
+              enabled: license.enabled,
+            })),
+          },
+        },
+      });
+    }
     return this.toView(updated);
+  }
+
+  private licenseChanged(
+    current: BeatLicense,
+    next: {
+      type: BeatLicenseType;
+      name: string;
+      priceCents: number;
+      deliveryFormat: string;
+      maxStreams: number | null;
+      maxDownloads: number | null;
+      maxVideos: number | null;
+      commercialUse: boolean;
+      exclusive: boolean;
+      includesStems: boolean;
+      terms: string | null;
+      requiresCredit: boolean;
+      enabled: boolean;
+      sortOrder: number;
+      contractVersion: string;
+    },
+  ) {
+    return (
+      current.name !== next.name ||
+      current.priceCents !== next.priceCents ||
+      current.deliveryFormat !== next.deliveryFormat ||
+      current.maxStreams !== next.maxStreams ||
+      current.maxDownloads !== next.maxDownloads ||
+      current.maxVideos !== next.maxVideos ||
+      current.commercialUse !== next.commercialUse ||
+      current.exclusive !== next.exclusive ||
+      current.includesStems !== next.includesStems ||
+      current.terms !== next.terms ||
+      current.requiresCredit !== next.requiresCredit ||
+      current.enabled !== next.enabled ||
+      current.sortOrder !== next.sortOrder ||
+      current.contractVersion !== next.contractVersion
+    );
   }
 
   private async toView(beat: BeatWithAssets): Promise<BeatView> {
@@ -884,10 +983,13 @@ export class CatalogService {
       maxVideos: license.maxVideos,
       commercialUse: license.commercialUse,
       exclusive: license.exclusive,
+      includesStems: license.includesStems,
       terms: license.terms,
       requiresCredit: license.requiresCredit,
       enabled: license.enabled,
       sortOrder: license.sortOrder,
+      version: license.version,
+      contractVersion: license.contractVersion,
     }));
     const freeDownloadLicense =
       beat.freeDownloadEnabled && beat.freeDownloadMode === FreeDownloadMode.COMMERCIAL
@@ -912,6 +1014,7 @@ export class CatalogService {
       scheduledAt: beat.scheduledAt?.toISOString() ?? null,
       freeDownloadEnabled: beat.freeDownloadEnabled,
       freeDownloadMode: beat.freeDownloadMode,
+      exclusiveSoldAt: beat.exclusiveSoldAt?.toISOString() ?? null,
       likeCount: beat._count?.likes ?? 0,
       createdAt: beat.createdAt.toISOString(),
       updatedAt: beat.updatedAt.toISOString(),

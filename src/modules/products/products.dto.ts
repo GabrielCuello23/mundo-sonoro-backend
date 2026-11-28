@@ -88,6 +88,7 @@ export class CreateDigitalProductLicenseDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(10000) publishingShareBps?: number;
   @IsOptional() @IsBoolean() commercialUse?: boolean;
   @IsOptional() @IsBoolean() requiresCredit?: boolean;
+  @IsOptional() @IsString() contractVersion?: string;
   @IsOptional() @IsBoolean() enabled?: boolean;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) sortOrder?: number;
 }
@@ -125,6 +126,9 @@ export class CreateServiceOfferingDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) minimumPriceCents?: number;
   @Type(() => Number) @IsInt() @Min(1) @Max(365) deliveryDays!: number;
   @Type(() => Number) @IsInt() @Min(0) @Max(20) revisionsIncluded!: number;
+  @IsOptional() @IsString() licenseName?: string;
+  @IsOptional() @IsString() licenseTerms?: string;
+  @IsOptional() @IsString() contractVersion?: string;
   @IsArray() @ArrayMaxSize(20) @IsString({ each: true }) includes!: string[];
   @IsOptional() packages?: Record<string, unknown>;
   @IsOptional() @IsEnum(ServiceOfferingStatus) status?: ServiceOfferingStatus;

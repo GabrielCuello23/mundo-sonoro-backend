@@ -59,6 +59,10 @@ export class LicensePresetItemDto {
   exclusive!: boolean;
 
   @IsOptional()
+  @IsBoolean()
+  includesStems?: boolean;
+
+  @IsOptional()
   @IsString()
   @MaxLength(10000)
   terms?: string;
@@ -66,6 +70,11 @@ export class LicensePresetItemDto {
   @IsOptional()
   @IsBoolean()
   requiresCredit?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(24)
+  contractVersion?: string;
 
   @IsOptional()
   @IsBoolean()
@@ -94,6 +103,11 @@ export class CreateLicensePresetDto {
   @IsBoolean()
   isDefault?: boolean;
 
+  @IsOptional()
+  @IsString()
+  @MaxLength(24)
+  contractVersion?: string;
+
   @IsArray()
   @ArrayMaxSize(4)
   @ValidateNested({ each: true })
@@ -116,6 +130,11 @@ export class UpdateLicensePresetDto {
   @IsOptional()
   @IsBoolean()
   isDefault?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(24)
+  contractVersion?: string;
 
   @IsOptional()
   @IsArray()

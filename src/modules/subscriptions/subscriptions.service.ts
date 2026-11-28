@@ -1,5 +1,6 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
-import { ProducerPlan, ProducerSubscriptionStatus, UserRole } from '@prisma/client';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma, ProducerPlan, ProducerSubscriptionStatus, UserRole } from '@prisma/client';
+import { randomInt } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service';
 import { RedeemSubscriptionTicketDto } from './dto/redeem-subscription-ticket.dto';
 
@@ -13,6 +14,9 @@ export const PRODUCER_PLAN_PRICES = {
   [ProducerPlan.MONTHLY]: PRODUCER_MONTHLY_PRICE_CENTS,
   [ProducerPlan.PRO]: PRODUCER_PRO_PRICE_CENTS,
 } as const;
+
+const SUBSCRIPTION_TICKET_MIN = 100_000_000;
+const SUBSCRIPTION_TICKET_MAX = 1_000_000_000;
 
 export function isProducerSubscriptionActive(
   subscription: {
@@ -34,6 +38,78 @@ export function isProducerSubscriptionActive(
 @Injectable()
 export class SubscriptionsService {
   constructor(private readonly prisma: PrismaService) {}
+
+  async listTickets() {
+    const tickets = await this.prisma.producerSubscriptionTicket.findMany({
+      orderBy: [{ usedAt: 'asc' }, { createdAt: 'desc' }],
+      select: {
+        id: true,
+        code: true,
+        usedAt: true,
+        createdAt: true,
+        usedBy: {
+          select: {
+            id: true,
+            displayName: true,
+            email: true,
+            username: true,
+          },
+        },
+      },
+    });
+
+    const available = tickets.filter((ticket) => !ticket.usedAt).length;
+    return {
+      summary: {
+        total: tickets.length,
+        available,
+        used: tickets.length - available,
+      },
+      tickets: tickets.map((ticket) => ({
+        id: ticket.id,
+        code: ticket.code,
+        status: ticket.usedAt ? 'USED' : 'AVAILABLE',
+        createdAt: ticket.createdAt.toISOString(),
+        usedAt: ticket.usedAt?.toISOString() ?? null,
+        usedBy: ticket.usedBy,
+      })),
+    };
+  }
+
+  async createTickets(quantity: number) {
+    const createdCodes: string[] = [];
+
+    await this.prisma.$transaction(async (transaction) => {
+      while (createdCodes.length < quantity) {
+        const code = randomInt(SUBSCRIPTION_TICKET_MIN, SUBSCRIPTION_TICKET_MAX).toString();
+        try {
+          await transaction.producerSubscriptionTicket.create({ data: { code } });
+          createdCodes.push(code);
+        } catch (error) {
+          if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+            continue;
+          }
+          throw error;
+        }
+      }
+    });
+
+    return { created: createdCodes.length };
+  }
+
+  async deleteTicket(id: string) {
+    const deleted = await this.prisma.producerSubscriptionTicket.deleteMany({
+      where: { id, usedAt: null },
+    });
+    if (deleted.count === 1) return { deleted: true, id };
+
+    const ticket = await this.prisma.producerSubscriptionTicket.findUnique({
+      where: { id },
+      select: { id: true, usedAt: true },
+    });
+    if (!ticket) throw new NotFoundException('Código no encontrado.');
+    throw new BadRequestException('No se puede borrar un código usado.');
+  }
 
   async ensureForProducer(userId: string) {
     const startedAt = new Date();

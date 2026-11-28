@@ -60,6 +60,7 @@ enum BeatLicenseType {
   PREMIUM
   UNLIMITED
   EXCLUSIVE
+  CUSTOM
 }
 
 enum FreeDownloadMode {
@@ -227,6 +228,19 @@ enum ServiceOrderStatus {
   REJECTED
 }
 
+enum MembershipSubscriptionStatus {
+  ACTIVE
+  CANCELLED
+  PAST_DUE
+}
+
+enum MembershipContentType {
+  AUDIO
+  VIDEO
+  DOWNLOAD
+  POST
+}
+
 model User {
   id                           String                       @id @default(uuid()) @db.Uuid
   email                        String                       @unique @db.VarChar(320)
@@ -281,6 +295,9 @@ model User {
   offersMade                   Offer[]                      @relation("BuyerOffers")
   offersReceived               Offer[]                      @relation("ProducerOffers")
   offerMessages                OfferMessage[]
+  membershipPlans              MembershipPlan[]             @relation("MembershipPlanProducer")
+  membershipContents           MembershipContent[]          @relation("MembershipContentProducer")
+  membershipSubscriptions      MembershipSubscription[]     @relation("MembershipSubscriber")
 
   @@index([role])
   @@map("users")
@@ -464,6 +481,7 @@ model Beat {
   status              BeatStatus           @default(DRAFT)
   freeDownloadEnabled Boolean              @default(false)
   freeDownloadMode    FreeDownloadMode     @default(PERSONAL)
+  exclusiveSoldAt     DateTime?
   scheduledAt         DateTime?
   createdAt           DateTime             @default(now())
   updatedAt           DateTime             @updatedAt
@@ -554,6 +572,8 @@ model DigitalProductLicense {
   requiresCredit      Boolean                  @default(false)
   enabled             Boolean                  @default(true)
   sortOrder           Int                      @default(0)
+  version             Int                      @default(1)
+  contractVersion     String                   @default("1.0") @db.VarChar(24)
   createdAt           DateTime                 @default(now())
   updatedAt           DateTime                 @updatedAt
   product             DigitalProduct           @relation(fields: [productId], references: [id], onDelete: Cascade)
@@ -599,28 +619,30 @@ model DigitalProductFile {
 }
 
 model DigitalProductPurchase {
-  id                   String                   @id @default(uuid()) @db.Uuid
-  productId            String                   @db.Uuid
-  licenseId            String?                  @db.Uuid
-  buyerId              String?                  @db.Uuid
-  buyerEmail           String                   @db.VarChar(320)
-  currency             String                   @default("ARS") @db.VarChar(3)
-  priceCents           Int
-  licenseNameSnapshot  String?                  @db.VarChar(120)
-  licenseKindSnapshot  SoundKitLicenseKind?
-  licenseTermsSnapshot String?                  @db.Text
-  profitShareBps       Int                      @default(0)
-  publishingShareBps   Int                      @default(0)
-  status               DigitalPurchaseStatus    @default(PENDING)
-  providerPaymentId    String?                  @unique @db.VarChar(120)
-  idempotencyKey       String?                  @unique @db.VarChar(128)
-  accessTokenHash      String?                  @unique @db.VarChar(64)
-  createdAt            DateTime                 @default(now())
-  updatedAt            DateTime                 @updatedAt
-  product              DigitalProduct           @relation(fields: [productId], references: [id], onDelete: Restrict)
-  license              DigitalProductLicense?   @relation(fields: [licenseId], references: [id], onDelete: SetNull)
-  buyer                User?                    @relation("BuyerDigitalPurchases", fields: [buyerId], references: [id], onDelete: SetNull)
-  contract             DigitalPurchaseContract?
+  id                      String                   @id @default(uuid()) @db.Uuid
+  productId               String                   @db.Uuid
+  licenseId               String?                  @db.Uuid
+  buyerId                 String?                  @db.Uuid
+  buyerEmail              String                   @db.VarChar(320)
+  currency                String                   @default("ARS") @db.VarChar(3)
+  priceCents              Int
+  licenseNameSnapshot     String?                  @db.VarChar(120)
+  licenseKindSnapshot     SoundKitLicenseKind?
+  licenseTermsSnapshot    String?                  @db.Text
+  licenseVersionSnapshot  Int                      @default(1)
+  contractVersionSnapshot String                   @default("1.0") @db.VarChar(24)
+  profitShareBps          Int                      @default(0)
+  publishingShareBps      Int                      @default(0)
+  status                  DigitalPurchaseStatus    @default(PENDING)
+  providerPaymentId       String?                  @unique @db.VarChar(120)
+  idempotencyKey          String?                  @unique @db.VarChar(128)
+  accessTokenHash         String?                  @unique @db.VarChar(64)
+  createdAt               DateTime                 @default(now())
+  updatedAt               DateTime                 @updatedAt
+  product                 DigitalProduct           @relation(fields: [productId], references: [id], onDelete: Restrict)
+  license                 DigitalProductLicense?   @relation(fields: [licenseId], references: [id], onDelete: SetNull)
+  buyer                   User?                    @relation("BuyerDigitalPurchases", fields: [buyerId], references: [id], onDelete: SetNull)
+  contract                DigitalPurchaseContract?
 
   @@index([productId, status, createdAt])
   @@index([buyerId, createdAt])
@@ -628,16 +650,18 @@ model DigitalProductPurchase {
 }
 
 model DigitalPurchaseContract {
-  id          String                 @id @default(uuid()) @db.Uuid
-  purchaseId  String                 @unique @db.Uuid
-  status      PurchaseContractStatus @default(PENDING)
-  version     Int                    @default(1)
-  content     String                 @db.Text
-  contentHash String                 @db.VarChar(64)
-  acceptedAt  DateTime?
-  createdAt   DateTime               @default(now())
-  updatedAt   DateTime               @updatedAt
-  purchase    DigitalProductPurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  id              String                 @id @default(uuid()) @db.Uuid
+  purchaseId      String                 @unique @db.Uuid
+  status          PurchaseContractStatus @default(PENDING)
+  version         Int                    @default(1)
+  licenseVersion  Int                    @default(1)
+  contractVersion String                 @default("1.0") @db.VarChar(24)
+  content         String                 @db.Text
+  contentHash     String                 @db.VarChar(64)
+  acceptedAt      DateTime?
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+  purchase        DigitalProductPurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
 
   @@index([status, createdAt])
   @@map("digital_purchase_contracts")
@@ -655,6 +679,10 @@ model ServiceOffering {
   currency          String                @default("ARS") @db.VarChar(3)
   deliveryDays      Int
   revisionsIncluded Int                   @default(1)
+  licenseName       String                @default("Licencia de servicio") @db.VarChar(120)
+  licenseTerms      String?               @db.Text
+  licenseVersion    Int                   @default(1)
+  contractVersion   String                @default("1.0") @db.VarChar(24)
   packages          Json?
   includes          String[]
   status            ServiceOfferingStatus @default(DRAFT)
@@ -669,31 +697,95 @@ model ServiceOffering {
 }
 
 model ServiceOrder {
-  id                String             @id @default(uuid()) @db.Uuid
-  offeringId        String             @db.Uuid
-  buyerId           String?            @db.Uuid
-  producerId        String             @db.Uuid
-  buyerEmail        String             @db.VarChar(320)
-  brief             String             @db.Text
-  agreedPriceCents  Int?
-  deliveryDays      Int
-  revisionsIncluded Int                @default(1)
-  revisionCount     Int                @default(0)
-  providerPaymentId String?            @unique @db.VarChar(120)
-  idempotencyKey    String?            @unique @db.VarChar(128)
-  paymentStatus     PaymentStatus      @default(PENDING)
-  status            ServiceOrderStatus @default(REQUESTED)
-  createdAt         DateTime           @default(now())
-  updatedAt         DateTime           @updatedAt
-  offering          ServiceOffering    @relation(fields: [offeringId], references: [id], onDelete: Restrict)
-  buyer             User?              @relation("BuyerServiceOrders", fields: [buyerId], references: [id], onDelete: SetNull)
-  producer          User               @relation("ProducerServiceOrders", fields: [producerId], references: [id], onDelete: Restrict)
-  files             ServiceOrderFile[]
-  deliveries        ServiceDelivery[]
+  id                      String             @id @default(uuid()) @db.Uuid
+  offeringId              String             @db.Uuid
+  buyerId                 String?            @db.Uuid
+  producerId              String             @db.Uuid
+  buyerEmail              String             @db.VarChar(320)
+  brief                   String             @db.Text
+  agreedPriceCents        Int?
+  deliveryDays            Int
+  revisionsIncluded       Int                @default(1)
+  licenseNameSnapshot     String             @default("Licencia de servicio") @db.VarChar(120)
+  licenseTermsSnapshot    String?            @db.Text
+  licenseVersionSnapshot  Int                @default(1)
+  contractVersionSnapshot String             @default("1.0") @db.VarChar(24)
+  revisionCount           Int                @default(0)
+  providerPaymentId       String?            @unique @db.VarChar(120)
+  idempotencyKey          String?            @unique @db.VarChar(128)
+  paymentStatus           PaymentStatus      @default(PENDING)
+  status                  ServiceOrderStatus @default(REQUESTED)
+  createdAt               DateTime           @default(now())
+  updatedAt               DateTime           @updatedAt
+  offering                ServiceOffering    @relation(fields: [offeringId], references: [id], onDelete: Restrict)
+  buyer                   User?              @relation("BuyerServiceOrders", fields: [buyerId], references: [id], onDelete: SetNull)
+  producer                User               @relation("ProducerServiceOrders", fields: [producerId], references: [id], onDelete: Restrict)
+  files                   ServiceOrderFile[]
+  deliveries              ServiceDelivery[]
 
   @@index([buyerId, status, updatedAt])
   @@index([producerId, status, updatedAt])
   @@map("service_orders")
+}
+
+model MembershipPlan {
+  id               String                   @id @default(uuid()) @db.Uuid
+  producerId       String                   @db.Uuid
+  name             String                   @db.VarChar(120)
+  description      String?                  @db.Text
+  priceCents       Int
+  currency         String                   @default("ARS") @db.VarChar(3)
+  monthlyDownloads Int                      @default(0)
+  benefits         String[]
+  active           Boolean                  @default(true)
+  sortOrder        Int                      @default(0)
+  providerPlanId   String?                  @db.VarChar(160)
+  createdAt        DateTime                 @default(now())
+  updatedAt        DateTime                 @updatedAt
+  producer         User                     @relation("MembershipPlanProducer", fields: [producerId], references: [id], onDelete: Cascade)
+  contents         MembershipContent[]
+  subscriptions    MembershipSubscription[]
+
+  @@index([producerId, active, sortOrder])
+  @@map("membership_plans")
+}
+
+model MembershipContent {
+  id          String                @id @default(uuid()) @db.Uuid
+  producerId  String                @db.Uuid
+  planId      String?               @db.Uuid
+  title       String                @db.VarChar(160)
+  description String?               @db.Text
+  type        MembershipContentType @default(POST)
+  externalUrl String?               @db.VarChar(1000)
+  publishedAt DateTime              @default(now())
+  createdAt   DateTime              @default(now())
+  updatedAt   DateTime              @updatedAt
+  producer    User                  @relation("MembershipContentProducer", fields: [producerId], references: [id], onDelete: Cascade)
+  plan        MembershipPlan?       @relation(fields: [planId], references: [id], onDelete: SetNull)
+
+  @@index([producerId, publishedAt])
+  @@index([planId, publishedAt])
+  @@map("membership_contents")
+}
+
+model MembershipSubscription {
+  id                     String                       @id @default(uuid()) @db.Uuid
+  planId                 String                       @db.Uuid
+  subscriberId           String                       @db.Uuid
+  status                 MembershipSubscriptionStatus @default(ACTIVE)
+  currentPeriodStartedAt DateTime
+  currentPeriodEndsAt    DateTime
+  monthlyDownloadsUsed   Int                          @default(0)
+  providerSubscriptionId String?                      @unique @db.VarChar(160)
+  createdAt              DateTime                     @default(now())
+  updatedAt              DateTime                     @updatedAt
+  plan                   MembershipPlan               @relation(fields: [planId], references: [id], onDelete: Restrict)
+  subscriber             User                         @relation("MembershipSubscriber", fields: [subscriberId], references: [id], onDelete: Cascade)
+
+  @@index([subscriberId, status, currentPeriodEndsAt])
+  @@index([planId, status])
+  @@map("membership_subscriptions")
 }
 
 model ServiceOrderFile {
@@ -843,26 +935,29 @@ model BeatEvent {
 }
 
 model BeatLicense {
-  id             String          @id @default(uuid()) @db.Uuid
-  beatId         String          @db.Uuid
-  type           BeatLicenseType
-  name           String          @db.VarChar(100)
-  priceCents     Int
-  deliveryFormat String          @db.VarChar(120)
-  maxStreams     Int?
-  maxDownloads   Int?
-  maxVideos      Int?
-  commercialUse  Boolean         @default(true)
-  exclusive      Boolean         @default(false)
-  terms          String?         @db.Text
-  requiresCredit Boolean         @default(true)
-  enabled        Boolean         @default(true)
-  sortOrder      Int             @default(0)
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  beat           Beat            @relation(fields: [beatId], references: [id], onDelete: Cascade)
-  orderItems     OrderItem[]
-  offers         Offer[]
+  id              String          @id @default(uuid()) @db.Uuid
+  beatId          String          @db.Uuid
+  type            BeatLicenseType
+  name            String          @db.VarChar(100)
+  priceCents      Int
+  deliveryFormat  String          @db.VarChar(120)
+  maxStreams      Int?
+  maxDownloads    Int?
+  maxVideos       Int?
+  commercialUse   Boolean         @default(true)
+  exclusive       Boolean         @default(false)
+  includesStems   Boolean         @default(false)
+  terms           String?         @db.Text
+  requiresCredit  Boolean         @default(true)
+  enabled         Boolean         @default(true)
+  sortOrder       Int             @default(0)
+  version         Int             @default(1)
+  contractVersion String          @default("1.0") @db.VarChar(24)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  beat            Beat            @relation(fields: [beatId], references: [id], onDelete: Cascade)
+  orderItems      OrderItem[]
+  offers          Offer[]
 
   @@unique([beatId, type])
   @@index([beatId, enabled, sortOrder])
@@ -870,15 +965,17 @@ model BeatLicense {
 }
 
 model LicensePreset {
-  id          String              @id @default(uuid()) @db.Uuid
-  ownerId     String              @db.Uuid
-  name        String              @db.VarChar(100)
-  description String?             @db.VarChar(300)
-  isDefault   Boolean             @default(false)
-  createdAt   DateTime            @default(now())
-  updatedAt   DateTime            @updatedAt
-  owner       User                @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  items       LicensePresetItem[]
+  id              String              @id @default(uuid()) @db.Uuid
+  ownerId         String              @db.Uuid
+  name            String              @db.VarChar(100)
+  description     String?             @db.VarChar(300)
+  isDefault       Boolean             @default(false)
+  version         Int                 @default(1)
+  contractVersion String              @default("1.0") @db.VarChar(24)
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+  owner           User                @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  items           LicensePresetItem[]
 
   @@unique([ownerId, name])
   @@index([ownerId, isDefault, createdAt])
@@ -886,24 +983,27 @@ model LicensePreset {
 }
 
 model LicensePresetItem {
-  id             String          @id @default(uuid()) @db.Uuid
-  presetId       String          @db.Uuid
-  type           BeatLicenseType
-  name           String          @db.VarChar(100)
-  priceCents     Int
-  deliveryFormat String          @db.VarChar(120)
-  maxStreams     Int?
-  maxDownloads   Int?
-  maxVideos      Int?
-  commercialUse  Boolean         @default(true)
-  exclusive      Boolean         @default(false)
-  terms          String?         @db.Text
-  requiresCredit Boolean         @default(true)
-  enabled        Boolean         @default(true)
-  sortOrder      Int             @default(0)
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  preset         LicensePreset   @relation(fields: [presetId], references: [id], onDelete: Cascade)
+  id              String          @id @default(uuid()) @db.Uuid
+  presetId        String          @db.Uuid
+  type            BeatLicenseType
+  name            String          @db.VarChar(100)
+  priceCents      Int
+  deliveryFormat  String          @db.VarChar(120)
+  maxStreams      Int?
+  maxDownloads    Int?
+  maxVideos       Int?
+  commercialUse   Boolean         @default(true)
+  exclusive       Boolean         @default(false)
+  includesStems   Boolean         @default(false)
+  terms           String?         @db.Text
+  requiresCredit  Boolean         @default(true)
+  enabled         Boolean         @default(true)
+  sortOrder       Int             @default(0)
+  version         Int             @default(1)
+  contractVersion String          @default("1.0") @db.VarChar(24)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  preset          LicensePreset   @relation(fields: [presetId], references: [id], onDelete: Cascade)
 
   @@unique([presetId, type])
   @@index([presetId, enabled, sortOrder])
@@ -1059,28 +1159,31 @@ model CouponBeat {
 }
 
 model OrderItem {
-  id                   String            @id @default(uuid()) @db.Uuid
-  orderId              String            @db.Uuid
-  beatId               String            @db.Uuid
-  licenseId            String            @db.Uuid
-  producerId           String            @db.Uuid
-  title                String            @db.VarChar(160)
-  licenseName          String            @db.VarChar(100)
-  priceCents           Int
-  deliveryFormat       String            @db.VarChar(120)
-  maxStreams           Int?
-  maxDownloads         Int?
-  maxVideos            Int?
-  commercialUse        Boolean           @default(true)
-  exclusive            Boolean           @default(false)
-  requiresCredit       Boolean           @default(true)
-  licenseTermsSnapshot String?           @db.Text
-  createdAt            DateTime          @default(now())
-  order                Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  beat                 Beat              @relation(fields: [beatId], references: [id], onDelete: Restrict)
-  license              BeatLicense       @relation(fields: [licenseId], references: [id], onDelete: Restrict)
-  producer             User              @relation("ProducerOrderItems", fields: [producerId], references: [id], onDelete: Restrict)
-  contract             PurchaseContract?
+  id                      String            @id @default(uuid()) @db.Uuid
+  orderId                 String            @db.Uuid
+  beatId                  String            @db.Uuid
+  licenseId               String            @db.Uuid
+  producerId              String            @db.Uuid
+  title                   String            @db.VarChar(160)
+  licenseName             String            @db.VarChar(100)
+  priceCents              Int
+  deliveryFormat          String            @db.VarChar(120)
+  maxStreams              Int?
+  maxDownloads            Int?
+  maxVideos               Int?
+  commercialUse           Boolean           @default(true)
+  exclusive               Boolean           @default(false)
+  includesStems           Boolean           @default(false)
+  requiresCredit          Boolean           @default(true)
+  licenseTermsSnapshot    String?           @db.Text
+  licenseVersion          Int               @default(1)
+  contractVersionSnapshot String            @default("1.0") @db.VarChar(24)
+  createdAt               DateTime          @default(now())
+  order                   Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  beat                    Beat              @relation(fields: [beatId], references: [id], onDelete: Restrict)
+  license                 BeatLicense       @relation(fields: [licenseId], references: [id], onDelete: Restrict)
+  producer                User              @relation("ProducerOrderItems", fields: [producerId], references: [id], onDelete: Restrict)
+  contract                PurchaseContract?
 
   @@index([orderId])
   @@index([producerId, createdAt])
@@ -1088,17 +1191,19 @@ model OrderItem {
 }
 
 model PurchaseContract {
-  id           String                 @id @default(uuid()) @db.Uuid
-  orderItemId  String                 @unique @db.Uuid
-  status       PurchaseContractStatus @default(PENDING)
-  version      Int                    @default(1)
-  installments Int                    @default(1)
-  content      String                 @db.Text
-  contentHash  String                 @db.VarChar(64)
-  acceptedAt   DateTime?
-  createdAt    DateTime               @default(now())
-  updatedAt    DateTime               @updatedAt
-  orderItem    OrderItem              @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  id              String                 @id @default(uuid()) @db.Uuid
+  orderItemId     String                 @unique @db.Uuid
+  status          PurchaseContractStatus @default(PENDING)
+  version         Int                    @default(1)
+  licenseVersion  Int                    @default(1)
+  contractVersion String                 @default("1.0") @db.VarChar(24)
+  installments    Int                    @default(1)
+  content         String                 @db.Text
+  contentHash     String                 @db.VarChar(64)
+  acceptedAt      DateTime?
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+  orderItem       OrderItem              @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
 
   @@index([status, createdAt])
   @@map("purchase_contracts")
@@ -1206,6 +1311,7 @@ model ProducerLanding {
   secondaryColor String   @default("#ff846c") @db.VarChar(7)
   seoTitle       String?  @db.VarChar(160)
   seoDescription String?  @db.VarChar(320)
+  document       Json?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
   user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)

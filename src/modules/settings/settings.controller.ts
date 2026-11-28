@@ -32,6 +32,11 @@ export class SettingsController {
     return this.settings.listPresets(await this.userId(request));
   }
 
+  @Get('audit')
+  async audit(@Req() request: Request) {
+    return this.settings.listLicenseAudit(await this.userId(request));
+  }
+
   @Post()
   async create(@Req() request: Request, @Body() dto: CreateLicensePresetDto) {
     return this.settings.create(await this.userId(request), dto);

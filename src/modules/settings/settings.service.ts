@@ -1,5 +1,11 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { BeatLicenseType, LicensePreset, LicensePresetItem, UserRole } from '@prisma/client';
+import {
+  BeatLicenseType,
+  LicensePreset,
+  LicensePresetItem,
+  Prisma,
+  UserRole,
+} from '@prisma/client';
 import { ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
@@ -119,6 +125,7 @@ export class SettingsService {
       secondaryColor: '#ff846c',
       seoTitle: null,
       seoDescription: null,
+      document: null,
     };
   }
 
@@ -134,6 +141,9 @@ export class SettingsService {
       ...(dto.seoTitle !== undefined ? { seoTitle: dto.seoTitle?.trim() || null } : {}),
       ...(dto.seoDescription !== undefined
         ? { seoDescription: dto.seoDescription?.trim() || null }
+        : {}),
+      ...(dto.document !== undefined
+        ? { document: dto.document as unknown as Prisma.InputJsonValue }
         : {}),
     };
   }
@@ -173,17 +183,32 @@ export class SettingsService {
         name: dto.name.trim(),
         description: dto.description?.trim() || null,
         isDefault: dto.isDefault ?? false,
+        contractVersion: dto.contractVersion?.trim() || '1.0',
         items: { create: this.itemsData(dto.items) },
       },
       include: { items: { orderBy: { sortOrder: 'asc' } } },
+    });
+    await this.recordAudit(ownerId, 'LICENSE_PRESET_CREATED', preset.id, {
+      name: preset.name,
+      version: preset.version,
+      contractVersion: preset.contractVersion,
     });
     return this.toView(preset);
   }
 
   async update(ownerId: string, id: string, dto: UpdateLicensePresetDto) {
-    const existing = await this.prisma.licensePreset.findFirst({ where: { id, ownerId } });
+    const existing = await this.prisma.licensePreset.findFirst({
+      where: { id, ownerId },
+      include: { items: { orderBy: { sortOrder: 'asc' } } },
+    });
     if (!existing) throw new NotFoundException('Preset no encontrado.');
     if (dto.items) this.validateItems(dto.items);
+    const changed = Boolean(
+      dto.name !== undefined ||
+      dto.description !== undefined ||
+      dto.contractVersion !== undefined ||
+      dto.items,
+    );
     if (dto.isDefault)
       await this.prisma.licensePreset.updateMany({
         where: { ownerId, id: { not: id } },
@@ -197,10 +222,20 @@ export class SettingsService {
           name: dto.name?.trim(),
           description: dto.description?.trim() || undefined,
           isDefault: dto.isDefault,
+          ...(changed ? { version: { increment: 1 } } : {}),
+          ...(dto.contractVersion !== undefined
+            ? { contractVersion: dto.contractVersion.trim() || '1.0' }
+            : {}),
           ...(dto.items ? { items: { create: this.itemsData(dto.items) } } : {}),
         },
         include: { items: { orderBy: { sortOrder: 'asc' } } },
       });
+    });
+    await this.recordAudit(ownerId, 'LICENSE_PRESET_UPDATED', preset.id, {
+      name: preset.name,
+      version: preset.version,
+      contractVersion: preset.contractVersion,
+      itemCount: preset.items.length,
     });
     return this.toView(preset);
   }
@@ -212,6 +247,23 @@ export class SettingsService {
     });
     if (!existing) throw new NotFoundException('Preset no encontrado.');
     await this.prisma.licensePreset.delete({ where: { id } });
+    await this.recordAudit(ownerId, 'LICENSE_PRESET_DELETED', id, {});
+  }
+
+  async listLicenseAudit(ownerId: string) {
+    const entries = await this.prisma.auditLog.findMany({
+      where: { userId: ownerId, entityType: { in: ['LICENSE_PRESET', 'BEAT_LICENSE'] } },
+      orderBy: { createdAt: 'desc' },
+      take: 80,
+    });
+    return entries.map((entry) => ({
+      id: entry.id,
+      action: entry.action,
+      entityType: entry.entityType,
+      entityId: entry.entityId,
+      metadata: entry.metadata,
+      createdAt: entry.createdAt.toISOString(),
+    }));
   }
 
   private validateItems(items: LicensePresetItemDto[]) {
@@ -221,7 +273,11 @@ export class SettingsService {
   }
 
   private itemsData(items: LicensePresetItemDto[]) {
-    return items.map((item, index) => ({ ...item, sortOrder: item.sortOrder ?? index }));
+    return items.map((item, index) => ({
+      ...item,
+      contractVersion: item.contractVersion?.trim() || '1.0',
+      sortOrder: item.sortOrder ?? index,
+    }));
   }
 
   private toView(preset: PresetWithItems) {
@@ -230,9 +286,17 @@ export class SettingsService {
       name: preset.name,
       description: preset.description,
       isDefault: preset.isDefault,
+      version: preset.version,
+      contractVersion: preset.contractVersion,
       createdAt: preset.createdAt.toISOString(),
       updatedAt: preset.updatedAt.toISOString(),
       items: preset.items,
     };
+  }
+
+  private recordAudit(userId: string, action: string, entityId: string, metadata: object) {
+    return this.prisma.auditLog.create({
+      data: { userId, action, entityType: 'LICENSE_PRESET', entityId, metadata },
+    });
   }
 }

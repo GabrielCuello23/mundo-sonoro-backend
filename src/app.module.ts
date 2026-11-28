@@ -28,6 +28,7 @@ import { CsrfGuard } from './common/guards/csrf.guard';
 import { RateLimitGuard } from './common/guards/rate-limit.guard';
 import { RedisRateLimitService } from './common/services/redis-rate-limit.service';
 import { RetentionCleanupService } from './common/services/retention-cleanup.service';
+import { MembershipsModule } from './modules/memberships/memberships.module';
 
 @Module({
   imports: [
@@ -56,6 +57,7 @@ import { RetentionCleanupService } from './common/services/retention-cleanup.ser
     RewardsModule,
     RankingsModule,
     ProductsModule,
+    MembershipsModule,
   ],
   providers: [
     RedisRateLimitService,
