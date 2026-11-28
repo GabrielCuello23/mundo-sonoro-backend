@@ -265,6 +265,7 @@ model User {
   mercadopagoConnection        MercadoPagoConnection?
   mercadopagoOAuthStates       MercadoPagoOAuthState[]
   producerSubscription         ProducerSubscription?
+  redeemedSubscriptionTickets  ProducerSubscriptionTicket[]
   producerLanding              ProducerLanding?
   notifications                Notification[]
   bundles                      ProducerBundle[]
@@ -1159,6 +1160,20 @@ model ProducerSubscription {
   @@index([freeAccessEndsAt])
   @@index([currentPeriodEndsAt])
   @@map("producer_subscriptions")
+}
+
+model ProducerSubscriptionTicket {
+  id        String    @id @default(uuid()) @db.Uuid
+  code      String    @unique @db.VarChar(9)
+  usedAt    DateTime?
+  usedById  String?   @db.Uuid
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  usedBy    User?     @relation(fields: [usedById], references: [id], onDelete: SetNull)
+
+  @@index([usedAt])
+  @@index([usedById])
+  @@map("producer_subscription_tickets")
 }
 
 model ProducerLanding {

@@ -1,9 +1,10 @@
-import { Controller, Get, Req, UnauthorizedException } from '@nestjs/common';
+import { Body, Controller, Get, Post, Req, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { UserRole } from '@prisma/client';
 import type { Request } from 'express';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { IdentityService } from '../identity/identity.service';
+import { RedeemSubscriptionTicketDto } from './dto/redeem-subscription-ticket.dto';
 import { SubscriptionsService } from './subscriptions.service';
 
 @Controller('producer/subscription')
@@ -18,6 +19,11 @@ export class SubscriptionsController {
   @Get()
   async getStatus(@Req() request: Request) {
     return this.subscriptions.getStatus(await this.userId(request));
+  }
+
+  @Post('redeem-ticket')
+  async redeemTicket(@Req() request: Request, @Body() dto: RedeemSubscriptionTicketDto) {
+    return this.subscriptions.redeemTicket(await this.userId(request), dto);
   }
 
   private async userId(request: Request) {

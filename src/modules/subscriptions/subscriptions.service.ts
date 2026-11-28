@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { ProducerPlan, ProducerSubscriptionStatus, UserRole } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { RedeemSubscriptionTicketDto } from './dto/redeem-subscription-ticket.dto';
 
 export const PRODUCER_TRIAL_DAYS = 7;
 export const PRODUCER_TRIAL_BEAT_LIMIT = 10;
@@ -165,6 +166,63 @@ export class SubscriptionsService {
         lastPaymentAt: startedAt,
         lastPaymentRaw: raw as object,
       },
+    });
+  }
+
+  async redeemTicket(userId: string, dto: RedeemSubscriptionTicketDto) {
+    const code = dto.code.trim();
+    if (!/^\d{9}$/.test(code))
+      throw new BadRequestException('El código debe tener exactamente 9 dígitos.');
+
+    const subscription = await this.ensureForProducer(userId);
+    const status = await this.getStatus(userId);
+    if (status.isActive)
+      throw new BadRequestException(
+        'Tu plan ya está activo. Podrás usar otro ticket cuando termine.',
+      );
+
+    const startedAt = new Date();
+    const endsAt = new Date(startedAt);
+    endsAt.setMonth(endsAt.getMonth() + 1);
+
+    return this.prisma.$transaction(async (transaction) => {
+      const ticket = await transaction.producerSubscriptionTicket.findUnique({
+        where: { code },
+      });
+      if (!ticket) throw new BadRequestException('El código no existe o no es válido.');
+      if (ticket.usedAt) throw new BadRequestException('Este código ya fue utilizado.');
+
+      const claimed = await transaction.producerSubscriptionTicket.updateMany({
+        where: { id: ticket.id, usedAt: null },
+        data: { usedAt: startedAt, usedById: userId },
+      });
+      if (claimed.count !== 1) throw new BadRequestException('Este código ya fue utilizado.');
+
+      const updatedSubscription = await transaction.producerSubscription.update({
+        where: { id: subscription.id },
+        data: {
+          status: ProducerSubscriptionStatus.ACTIVE,
+          plan: dto.plan,
+          pendingPlan: null,
+          currentPeriodStartedAt: startedAt,
+          currentPeriodEndsAt: endsAt,
+          freeAccessEndsAt: endsAt,
+          providerPaymentId: null,
+          providerOrderId: null,
+          providerExternalReference: null,
+          lastPaymentStatus: 'free_ticket',
+          lastPaymentAt: startedAt,
+          lastPaymentRaw: { source: 'subscription_ticket', ticketId: ticket.id },
+          monthlyPriceCents: PRODUCER_PLAN_PRICES[dto.plan],
+          currency: PRODUCER_MONTHLY_CURRENCY,
+        },
+      });
+
+      return {
+        status: 'activated',
+        plan: updatedSubscription.plan,
+        freeAccessEndsAt: updatedSubscription.freeAccessEndsAt?.toISOString() ?? null,
+      };
     });
   }
 
