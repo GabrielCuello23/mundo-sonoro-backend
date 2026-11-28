@@ -32,6 +32,16 @@ Para levantar las dependencias locales:
 docker compose up -d postgres redis
 ```
 
+El análisis antivirus usa ClamAV. Para levantarlo localmente junto con las dependencias:
+
+```bash
+docker compose up -d postgres redis clamav
+npm run build
+npm run start:scan
+```
+
+Los archivos se suben primero a cuarentena, pasan a estado `SCANNING` y solo se publican cuando ClamAV devuelve `CLEAN`. El worker puede escalarse horizontalmente en producción con `docker compose -f docker-compose.deploy.yml up -d file-scan-worker`.
+
 ### Conexión desde TablePlus
 
 - Host: `127.0.0.1`
@@ -77,7 +87,8 @@ Para enviar a usuarios reales hay que configurar `RESEND_API_KEY` y usar en `EMA
 |---|---|
 | `npm run start:dev` | Desarrollo con recarga |
 | `npm run build` | Compilación de producción |
-| `npm run start:prod` | Ejecutar el build |
+| `npm run start:prod` | Ejecutar el build de la API |
+| `npm run start:scan` | Ejecutar el worker antivirus |
 | `npm run lint` | ESLint con corrección automática |
 | `npm run test` | Tests unitarios |
 | `npm run test:e2e` | Tests end-to-end |
@@ -125,5 +136,5 @@ test/
 1. Agregar sesiones revocables y guards de autorización por rol/permisos.
 2. Completar el contexto de tenant a partir de subdominio, dominio propio o sesión.
 3. Agregar migraciones de catálogo, licencias, órdenes y descargas.
-4. Incorporar BullMQ y un worker separado para audio, imágenes, emails y webhooks.
+4. Separar más workers BullMQ para audio, imágenes, emails y webhooks.
 5. Añadir adaptadores de Mercado Pago y Stripe detrás de una interfaz común.

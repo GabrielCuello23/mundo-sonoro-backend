@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { Queue } from 'bullmq';
 import Redis from 'ioredis';
 
-export const FILE_SCAN_QUEUE = 'mundo-sonoro:file-scan';
+export const FILE_SCAN_QUEUE = 'mundo-sonoro-file-scan';
 
 export interface FileScanJob {
   assetId: string;
@@ -42,7 +42,11 @@ export class FileScanQueueService implements OnModuleDestroy {
     if (!redisUrl) {
       throw new ServiceUnavailableException('La cola de análisis no está configurada.');
     }
-    this.connection = new Redis(redisUrl, { maxRetriesPerRequest: null });
+    this.connection = new Redis(redisUrl, {
+      maxRetriesPerRequest: 1,
+      enableOfflineQueue: false,
+      connectTimeout: 5_000,
+    });
     this.queue = new Queue<FileScanJob>(FILE_SCAN_QUEUE, { connection: this.connection });
     return this.queue;
   }

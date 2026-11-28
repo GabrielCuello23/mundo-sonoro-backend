@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import {
   CopyObjectCommand,
   DeleteObjectCommand,
@@ -163,6 +164,7 @@ const worker = new Worker<FileScanJob>(FILE_SCAN_QUEUE, scanAsset, {
 });
 
 worker.on('failed', (job, error) => {
+  if (job && job.attemptsMade < (job.opts.attempts ?? 1)) return;
   void markFailed(job, error).catch((failure) => {
     console.error('No se pudo marcar como fallido el análisis:', failure);
   });

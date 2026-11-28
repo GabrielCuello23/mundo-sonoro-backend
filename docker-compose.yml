@@ -36,6 +36,8 @@ services:
     platform: linux/amd64
     container_name: mundo-sonoro-clamav
     restart: unless-stopped
+    ports:
+      - '127.0.0.1:3310:3310'
     environment:
       CLAMD_CONF_TCPSocket: '3310'
       CLAMD_CONF_TCPAddr: '0.0.0.0'
