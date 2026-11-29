@@ -8,6 +8,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   Req,
 } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
@@ -15,6 +16,7 @@ import type { AuthenticatedRequest } from '../../common/guards/session.guard';
 import { CreateUploadIntentDto } from './dto/create-upload-intent.dto';
 import { FilesService } from './files.service';
 import { Roles } from '../../common/decorators/roles.decorator';
+import { ListQueryDto } from '../../common/dto/list-query.dto';
 
 @Controller('files')
 @Roles(UserRole.BUYER, UserRole.PRODUCER, UserRole.SUPERADMIN)
@@ -43,8 +45,8 @@ export class FilesController {
   }
 
   @Get()
-  async list(@Req() request: AuthenticatedRequest) {
-    return this.files.list(request.user!.id);
+  async list(@Req() request: AuthenticatedRequest, @Query() query: ListQueryDto) {
+    return this.files.list(request.user!.id, query.page, query.pageSize);
   }
 
   @Delete(':id')

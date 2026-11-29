@@ -197,18 +197,26 @@ export class CatalogService {
     return this.toView(beat);
   }
 
-  async listMine(ownerId: string): Promise<BeatView[]> {
-    const beats = await this.prisma.beat.findMany({
-      where: { ownerId },
-      orderBy: { createdAt: 'desc' },
-      include: {
-        licenses: { orderBy: { sortOrder: 'asc' } },
-        audioAsset: true,
-        coverAsset: true,
-        _count: { select: { likes: true } },
-      },
-    });
-    return Promise.all(beats.map((beat) => this.toView(beat)));
+  async listMine(ownerId: string, page = 1, pageSize = 10) {
+    const [total, beats] = await this.prisma.$transaction([
+      this.prisma.beat.count({ where: { ownerId } }),
+      this.prisma.beat.findMany({
+        where: { ownerId },
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+        include: {
+          licenses: { orderBy: { sortOrder: 'asc' } },
+          audioAsset: true,
+          coverAsset: true,
+          _count: { select: { likes: true } },
+        },
+      }),
+    ]);
+    return {
+      items: await Promise.all(beats.map((beat) => this.toView(beat))),
+      pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
+    };
   }
 
   async getMine(ownerId: string, beatId: string): Promise<BeatView> {

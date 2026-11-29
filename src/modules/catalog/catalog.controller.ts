@@ -26,6 +26,7 @@ import { TrackBeatEventDto } from './dto/track-beat-event.dto';
 import { AttachBeatFileDto } from './dto/attach-beat-file.dto';
 import { ListPublicCatalogDto } from './dto/list-public-catalog.dto';
 import type { AuthenticatedRequest } from '../../common/guards/session.guard';
+import { ListQueryDto } from '../../common/dto/list-query.dto';
 
 @Controller('beats')
 @Roles(UserRole.PRODUCER, UserRole.SUPERADMIN)
@@ -42,8 +43,8 @@ export class CatalogController {
   }
 
   @Get('mine')
-  async listMine(@Req() request: Request) {
-    return this.catalog.listMine(await this.userId(request));
+  async listMine(@Req() request: Request, @Query() query: ListQueryDto) {
+    return this.catalog.listMine(await this.userId(request), query.page, query.pageSize);
   }
 
   @Get('mine/:id')

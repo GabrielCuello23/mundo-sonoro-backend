@@ -3,6 +3,7 @@ import { Prisma, ProducerPlan, ProducerSubscriptionStatus, UserRole } from '@pri
 import { randomInt } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service';
 import { RedeemSubscriptionTicketDto } from './dto/redeem-subscription-ticket.dto';
+import { ListSubscriptionTicketsDto } from './dto/list-subscription-tickets.dto';
 
 export const PRODUCER_TRIAL_DAYS = 7;
 export const PRODUCER_TRIAL_BEAT_LIMIT = 10;
@@ -39,31 +40,51 @@ export function isProducerSubscriptionActive(
 export class SubscriptionsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async listTickets() {
-    const tickets = await this.prisma.producerSubscriptionTicket.findMany({
-      orderBy: [{ usedAt: 'asc' }, { createdAt: 'desc' }],
-      select: {
-        id: true,
-        code: true,
-        usedAt: true,
-        createdAt: true,
-        usedBy: {
-          select: {
-            id: true,
-            displayName: true,
-            email: true,
-            username: true,
+  async listTickets(query: ListSubscriptionTicketsDto = new ListSubscriptionTicketsDto()) {
+    const search = query.q?.trim().slice(0, 120);
+    const where: Prisma.ProducerSubscriptionTicketWhereInput = {
+      ...(query.status === 'available' ? { usedAt: null } : {}),
+      ...(query.status === 'used' ? { usedAt: { not: null } } : {}),
+      ...(search
+        ? {
+            OR: [
+              { code: { contains: search, mode: 'insensitive' } },
+              { usedBy: { is: { displayName: { contains: search, mode: 'insensitive' } } } },
+              { usedBy: { is: { email: { contains: search, mode: 'insensitive' } } } },
+            ],
+          }
+        : {}),
+    };
+    const [total, tickets, allCount, availableCount] = await this.prisma.$transaction([
+      this.prisma.producerSubscriptionTicket.count({ where }),
+      this.prisma.producerSubscriptionTicket.findMany({
+        where,
+        skip: (query.page - 1) * query.pageSize,
+        take: query.pageSize,
+        orderBy: [{ usedAt: 'asc' }, { createdAt: 'desc' }],
+        select: {
+          id: true,
+          code: true,
+          usedAt: true,
+          createdAt: true,
+          usedBy: {
+            select: {
+              id: true,
+              displayName: true,
+              email: true,
+              username: true,
+            },
           },
         },
-      },
-    });
-
-    const available = tickets.filter((ticket) => !ticket.usedAt).length;
+      }),
+      this.prisma.producerSubscriptionTicket.count(),
+      this.prisma.producerSubscriptionTicket.count({ where: { usedAt: null } }),
+    ]);
     return {
       summary: {
-        total: tickets.length,
-        available,
-        used: tickets.length - available,
+        total: allCount,
+        available: availableCount,
+        used: allCount - availableCount,
       },
       tickets: tickets.map((ticket) => ({
         id: ticket.id,
@@ -73,6 +94,12 @@ export class SubscriptionsService {
         usedAt: ticket.usedAt?.toISOString() ?? null,
         usedBy: ticket.usedBy,
       })),
+      pagination: {
+        page: query.page,
+        pageSize: query.pageSize,
+        total,
+        totalPages: Math.ceil(total / query.pageSize),
+      },
     };
   }
 

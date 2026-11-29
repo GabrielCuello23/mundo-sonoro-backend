@@ -348,74 +348,88 @@ export class AdminService {
     };
   }
 
-  async listOrders(userId: string, role: UserRole) {
+  async listOrders(userId: string, role: UserRole, page = 1, pageSize = 10) {
     const where = role === UserRole.PRODUCER ? { items: { some: { producerId: userId } } } : {};
-    const orders = await this.prisma.order.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-      take: 100,
-      include: {
-        items: {
-          where: role === UserRole.PRODUCER ? { producerId: userId } : undefined,
-          select: {
-            id: true,
-            title: true,
-            licenseName: true,
-            priceCents: true,
-            producer: { select: { id: true, displayName: true, username: true } },
+    const [total, orders] = await this.prisma.$transaction([
+      this.prisma.order.count({ where }),
+      this.prisma.order.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+        include: {
+          items: {
+            where: role === UserRole.PRODUCER ? { producerId: userId } : undefined,
+            select: {
+              id: true,
+              title: true,
+              licenseName: true,
+              priceCents: true,
+              producer: { select: { id: true, displayName: true, username: true } },
+            },
+          },
+          payments: {
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+            select: {
+              status: true,
+              statusDetail: true,
+              amountCents: true,
+              provider: true,
+              updatedAt: true,
+            },
           },
         },
-        payments: {
-          orderBy: { createdAt: 'desc' },
-          take: 1,
-          select: {
-            status: true,
-            statusDetail: true,
-            amountCents: true,
-            provider: true,
-            updatedAt: true,
-          },
-        },
-      },
-    });
-    return orders.map((order) => ({
-      id: order.id,
-      buyerEmail: order.buyerEmail,
-      currency: order.currency,
-      totalCents: order.totalCents,
-      subtotalCents: order.subtotalCents,
-      discountCents: order.discountCents,
-      status: order.status,
-      createdAt: order.createdAt.toISOString(),
-      items: order.items,
-      payment: order.payments[0]
-        ? { ...order.payments[0], updatedAt: order.payments[0].updatedAt.toISOString() }
-        : null,
-    }));
+      }),
+    ]);
+    return {
+      items: orders.map((order) => ({
+        id: order.id,
+        buyerEmail: order.buyerEmail,
+        currency: order.currency,
+        totalCents: order.totalCents,
+        subtotalCents: order.subtotalCents,
+        discountCents: order.discountCents,
+        status: order.status,
+        createdAt: order.createdAt.toISOString(),
+        items: order.items,
+        payment: order.payments[0]
+          ? { ...order.payments[0], updatedAt: order.payments[0].updatedAt.toISOString() }
+          : null,
+      })),
+      pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
+    };
   }
 
-  async listPayments(userId: string, role: UserRole) {
+  async listPayments(userId: string, role: UserRole, page = 1, pageSize = 10) {
     const where =
       role === UserRole.PRODUCER ? { order: { items: { some: { producerId: userId } } } } : {};
-    const payments = await this.prisma.payment.findMany({
-      where,
-      orderBy: { updatedAt: 'desc' },
-      take: 100,
-      include: {
-        order: { select: { id: true, buyerEmail: true, currency: true, totalCents: true } },
-      },
-    });
-    return payments.map((payment) => ({
-      id: payment.id,
-      orderId: payment.orderId,
-      provider: payment.provider,
-      status: payment.status,
-      statusDetail: payment.statusDetail,
-      amountCents: payment.amountCents,
-      marketplaceFeeCents: payment.marketplaceFeeCents,
-      updatedAt: payment.updatedAt.toISOString(),
-      order: payment.order,
-    }));
+    const [total, payments] = await this.prisma.$transaction([
+      this.prisma.payment.count({ where }),
+      this.prisma.payment.findMany({
+        where,
+        orderBy: { updatedAt: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+        include: {
+          order: { select: { id: true, buyerEmail: true, currency: true, totalCents: true } },
+        },
+      }),
+    ]);
+    return {
+      items: payments.map((payment) => ({
+        id: payment.id,
+        orderId: payment.orderId,
+        provider: payment.provider,
+        status: payment.status,
+        statusDetail: payment.statusDetail,
+        amountCents: payment.amountCents,
+        marketplaceFeeCents: payment.marketplaceFeeCents,
+        updatedAt: payment.updatedAt.toISOString(),
+        order: payment.order,
+      })),
+      pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
+    };
   }
 
   private percentageChange(current: number, previous: number): number | null {

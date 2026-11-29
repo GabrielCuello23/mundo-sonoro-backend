@@ -219,12 +219,21 @@ export class FilesService {
     return this.withUrl(asset);
   }
 
-  async list(ownerId: string): Promise<FileAssetView[]> {
-    const assets = await this.prisma.fileAsset.findMany({
-      where: { ownerId, status: { not: FileAssetStatus.FAILED } },
-      orderBy: { createdAt: 'desc' },
-    });
-    return Promise.all(assets.map((asset) => this.withUrl(asset)));
+  async list(ownerId: string, page = 1, pageSize = 10) {
+    const where = { ownerId, status: { not: FileAssetStatus.FAILED } };
+    const [total, assets] = await this.prisma.$transaction([
+      this.prisma.fileAsset.count({ where }),
+      this.prisma.fileAsset.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+    ]);
+    return {
+      items: await Promise.all(assets.map((asset) => this.withUrl(asset))),
+      pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
+    };
   }
 
   async remove(ownerId: string, id: string): Promise<void> {
