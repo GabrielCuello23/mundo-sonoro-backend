@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { ProducerSubscriptionStatus, UserRole } from '@prisma/client';
+import { Prisma, ProducerSubscriptionStatus, UserRole } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { IdentityService } from '../identity/identity.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
@@ -17,22 +17,54 @@ export class UsersService {
     private readonly files: FilesService,
   ) {}
 
-  async listUsers() {
-    const users = await this.prisma.user.findMany({
-      orderBy: { createdAt: 'desc' },
-      select: {
-        id: true,
-        email: true,
-        username: true,
-        displayName: true,
-        storeName: true,
-        socialLinks: true,
-        role: true,
-        isActive: true,
-        createdAt: true,
+  async listUsers(query: { q?: string; page?: number; pageSize?: number } = {}) {
+    const page = Math.max(1, query.page ?? 1);
+    const pageSize = Math.min(50, Math.max(1, query.pageSize ?? 10));
+    const search = query.q?.trim().slice(0, 120);
+    const where: Prisma.UserWhereInput = search
+      ? {
+          OR: [
+            { email: { contains: search, mode: 'insensitive' } },
+            { username: { contains: search, mode: 'insensitive' } },
+            { displayName: { contains: search, mode: 'insensitive' } },
+            { storeName: { contains: search, mode: 'insensitive' } },
+          ],
+        }
+      : {};
+    const [total, users, allUserCount, producerCount, activeCount] = await this.prisma.$transaction(
+      [
+        this.prisma.user.count({ where }),
+        this.prisma.user.findMany({
+          where,
+          orderBy: { createdAt: 'desc' },
+          skip: (page - 1) * pageSize,
+          take: pageSize,
+          select: {
+            id: true,
+            email: true,
+            username: true,
+            displayName: true,
+            storeName: true,
+            socialLinks: true,
+            role: true,
+            isActive: true,
+            createdAt: true,
+          },
+        }),
+        this.prisma.user.count(),
+        this.prisma.user.count({ where: { role: UserRole.PRODUCER } }),
+        this.prisma.user.count({ where: { isActive: true } }),
+      ],
+    );
+    return {
+      items: users.map((user) => ({ ...user, createdAt: user.createdAt.toISOString() })),
+      pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
+      summary: {
+        total: allUserCount,
+        producers: producerCount,
+        active: activeCount,
       },
-    });
-    return users.map((user) => ({ ...user, createdAt: user.createdAt.toISOString() }));
+    };
   }
 
   async updateRole(actorId: string, userId: string, role: UserRole) {
@@ -105,35 +137,59 @@ export class UsersService {
     return { ...user, createdAt: user.createdAt.toISOString() };
   }
 
-  async listProducers() {
-    const producers = await this.prisma.user.findMany({
-      where: { isActive: true, role: UserRole.PRODUCER },
-      orderBy: { createdAt: 'desc' },
-      select: {
-        id: true,
-        username: true,
-        displayName: true,
-        email: true,
-        createdAt: true,
-        producerSubscription: {
-          select: { freeAccessEndsAt: true },
+  async listProducers(query: { q?: string; page?: number; pageSize?: number } = {}) {
+    const page = Math.max(1, query.page ?? 1);
+    const pageSize = Math.min(50, Math.max(1, query.pageSize ?? 10));
+    const search = query.q?.trim().slice(0, 120);
+    const where: Prisma.UserWhereInput = {
+      isActive: true,
+      role: UserRole.PRODUCER,
+      ...(search
+        ? {
+            OR: [
+              { email: { contains: search, mode: 'insensitive' } },
+              { username: { contains: search, mode: 'insensitive' } },
+              { displayName: { contains: search, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
+    };
+    const [total, producers] = await this.prisma.$transaction([
+      this.prisma.user.count({ where }),
+      this.prisma.user.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+        select: {
+          id: true,
+          username: true,
+          displayName: true,
+          email: true,
+          createdAt: true,
+          producerSubscription: {
+            select: { freeAccessEndsAt: true },
+          },
+          _count: { select: { beats: { where: { status: 'PUBLISHED' } } } },
         },
-        _count: { select: { beats: { where: { status: 'PUBLISHED' } } } },
-      },
-    });
-    return producers.map((producer) => ({
-      id: producer.id,
-      username: producer.username ?? this.identity.slugify(producer.displayName),
-      displayName: producer.displayName,
-      email: producer.email,
-      publishedBeatCount: producer._count.beats,
-      isFree: Boolean(
-        producer.producerSubscription?.freeAccessEndsAt &&
-        producer.producerSubscription.freeAccessEndsAt > new Date(),
-      ),
-      freeAccessEndsAt: producer.producerSubscription?.freeAccessEndsAt?.toISOString() ?? null,
-      createdAt: producer.createdAt.toISOString(),
-    }));
+      }),
+    ]);
+    return {
+      items: producers.map((producer) => ({
+        id: producer.id,
+        username: producer.username ?? this.identity.slugify(producer.displayName),
+        displayName: producer.displayName,
+        email: producer.email,
+        publishedBeatCount: producer._count.beats,
+        isFree: Boolean(
+          producer.producerSubscription?.freeAccessEndsAt &&
+          producer.producerSubscription.freeAccessEndsAt > new Date(),
+        ),
+        freeAccessEndsAt: producer.producerSubscription?.freeAccessEndsAt?.toISOString() ?? null,
+        createdAt: producer.createdAt.toISOString(),
+      })),
+      pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
+    };
   }
 
   async grantFreeAccess(actorId: string, userId: string, months: number) {

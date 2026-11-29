@@ -7,6 +7,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Query,
   Req,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -19,6 +20,7 @@ import { UpdateProfileDto } from './dto/update-profile.dto';
 import { UpdateUserRoleDto } from './dto/update-user-role.dto';
 import { UpdateUserStatusDto } from './dto/update-user-status.dto';
 import { GrantFreeAccessDto } from './dto/grant-free-access.dto';
+import { ListUsersDto } from './dto/list-users.dto';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CreateUploadIntentDto } from '../files/dto/create-upload-intent.dto';
 import { FilesService } from '../files/files.service';
@@ -35,16 +37,16 @@ export class UsersController {
 
   @Get()
   @Roles(UserRole.SUPERADMIN)
-  async listUsers(@Req() request: Request) {
+  async listUsers(@Req() request: Request, @Query() query: ListUsersDto) {
     await this.userId(request);
-    return this.users.listUsers();
+    return this.users.listUsers(query);
   }
 
   @Get('producers')
   @Roles(UserRole.SUPERADMIN, UserRole.STAFF)
-  async listProducers(@Req() request: Request) {
+  async listProducers(@Req() request: Request, @Query() query: ListUsersDto) {
     await this.userId(request);
-    return this.users.listProducers();
+    return this.users.listProducers(query);
   }
 
   @Get('me')
