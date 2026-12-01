@@ -48,6 +48,8 @@ export class RateLimitGuard implements CanActivate {
       return { name: 'public-events', limit: 120, windowSeconds: 60 };
     if (method === 'POST' && path.includes('/public/catalog/beats/') && path.endsWith('/like'))
       return { name: 'public-likes', limit: 60, windowSeconds: 60 };
+    if (method === 'POST' && path.includes('/public/catalog/beats/') && path.endsWith('/comments'))
+      return { name: 'public-comments', limit: 10, windowSeconds: 600 };
     if (
       method === 'POST' &&
       path.includes('/public/catalog/beats/') &&

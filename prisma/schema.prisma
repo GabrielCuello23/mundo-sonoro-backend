@@ -288,6 +288,7 @@ model User {
   coupons                      Coupon[]
   playlists                    Playlist[]
   beatLikes                    BeatLike[]
+  beatComments                 BeatComment[]
   favoriteProducers            ProducerFavorite[]
   favoritedBy                  ProducerFavorite[]           @relation("FavoritedProducer")
   rewardAccount                RewardAccount?
@@ -496,6 +497,7 @@ model Beat {
   couponItems         CouponBeat[]
   files               BeatFile[]
   events              BeatEvent[]
+  comments            BeatComment[]
   playlistItems       PlaylistItem[]
   offers              Offer[]
 
@@ -932,6 +934,22 @@ model BeatEvent {
   @@index([beatId, type, createdAt])
   @@index([type, createdAt])
   @@map("beat_events")
+}
+
+model BeatComment {
+  id          String   @id @default(uuid()) @db.Uuid
+  beatId      String   @db.Uuid
+  userId      String?  @db.Uuid
+  authorName  String?  @db.VarChar(80)
+  content     String   @db.VarChar(2000)
+  isAnonymous Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  beat        Beat     @relation(fields: [beatId], references: [id], onDelete: Cascade)
+  user        User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([beatId, createdAt])
+  @@index([userId, createdAt])
+  @@map("beat_comments")
 }
 
 model BeatLicense {
