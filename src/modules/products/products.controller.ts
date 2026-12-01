@@ -120,6 +120,9 @@ export class PublicServicesController {
   @Public() @Get() list(@Query('q') q?: string) {
     return this.products.listPublicServices(q);
   }
+  @Public() @Get(':idOrSlug') get(@Param('idOrSlug') idOrSlug: string) {
+    return this.products.getPublicServiceOffering(idOrSlug);
+  }
 }
 
 @Controller('public/producers')

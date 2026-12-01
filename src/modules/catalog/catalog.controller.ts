@@ -27,6 +27,7 @@ import { AttachBeatFileDto } from './dto/attach-beat-file.dto';
 import { ListPublicCatalogDto } from './dto/list-public-catalog.dto';
 import type { AuthenticatedRequest } from '../../common/guards/session.guard';
 import { ListQueryDto } from '../../common/dto/list-query.dto';
+import { CreateBeatCommentDto } from './dto/create-beat-comment.dto';
 
 @Controller('beats')
 @Roles(UserRole.PRODUCER, UserRole.SUPERADMIN)
@@ -96,6 +97,12 @@ export class PublicProducerController {
   constructor(private readonly catalog: CatalogService) {}
 
   @Public()
+  @Get()
+  listPublicHandles() {
+    return this.catalog.listPublicProducerHandles();
+  }
+
+  @Public()
   @Get(':handle')
   getStore(@Param('handle') handle: string) {
     return this.catalog.getPublicProducer(handle);
@@ -115,6 +122,28 @@ export class PublicProducerController {
 @Controller('public/catalog')
 export class PublicCatalogController {
   constructor(private readonly catalog: CatalogService) {}
+
+  @Public()
+  @Get('beats/:id')
+  getBeat(@Param('id', new ParseUUIDPipe()) id: string) {
+    return this.catalog.getPublicBeat(id);
+  }
+
+  @Public()
+  @Get('beats/:id/comments')
+  listComments(@Param('id', new ParseUUIDPipe()) id: string) {
+    return this.catalog.listComments(id);
+  }
+
+  @Public()
+  @Post('beats/:id/comments')
+  createComment(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: CreateBeatCommentDto,
+  ) {
+    return this.catalog.createComment(id, dto, request.user?.id);
+  }
 
   @Public()
   @Get()

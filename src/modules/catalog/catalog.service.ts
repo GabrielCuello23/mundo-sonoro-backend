@@ -26,6 +26,7 @@ import {
 import { TrackBeatEventDto } from './dto/track-beat-event.dto';
 import { AttachBeatFileDto } from './dto/attach-beat-file.dto';
 import { ListPublicCatalogDto } from './dto/list-public-catalog.dto';
+import { CreateBeatCommentDto } from './dto/create-beat-comment.dto';
 
 type BeatWithAssets = Beat & {
   licenses: BeatLicense[];
@@ -327,6 +328,97 @@ export class CatalogService {
     };
   }
 
+  async getPublicBeat(id: string): Promise<PublicCatalogBeatView> {
+    const beat = await this.prisma.beat.findFirst({
+      where: {
+        id,
+        status: BeatStatus.PUBLISHED,
+        OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
+        owner: { isActive: true, role: 'PRODUCER' },
+      },
+      include: {
+        owner: {
+          select: { username: true, displayName: true, avatarAsset: true, emailVerifiedAt: true },
+        },
+        licenses: { where: { enabled: true }, orderBy: { sortOrder: 'asc' } },
+        audioAsset: true,
+        coverAsset: true,
+        _count: { select: { likes: true } },
+      },
+    });
+    if (!beat) throw new NotFoundException('Beat no encontrado.');
+
+    const producerAvatar =
+      beat.owner.avatarAsset?.status === FileAssetStatus.READY
+        ? await this.files.withUrl(beat.owner.avatarAsset)
+        : null;
+
+    return {
+      ...(await this.toView(beat)),
+      producer: {
+        username: beat.owner.username ?? this.identity.slugify(beat.owner.displayName),
+        displayName: beat.owner.displayName,
+        avatarUrl: producerAvatar?.imageUrl ?? null,
+        verified: Boolean(beat.owner.emailVerifiedAt),
+      },
+    };
+  }
+
+  async listPublicProducerHandles() {
+    const producers = await this.prisma.user.findMany({
+      where: {
+        isActive: true,
+        role: 'PRODUCER',
+        beats: {
+          some: {
+            status: BeatStatus.PUBLISHED,
+            OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
+          },
+        },
+      },
+      select: {
+        username: true,
+        displayName: true,
+        updatedAt: true,
+        producerLanding: { select: { enabled: true } },
+        producerSubscription: {
+          select: {
+            plan: true,
+            status: true,
+            trialEndsAt: true,
+            freeAccessEndsAt: true,
+            currentPeriodEndsAt: true,
+          },
+        },
+      },
+      orderBy: { updatedAt: 'desc' },
+    });
+
+    return producers.map((producer) => ({
+      handle: producer.username ?? this.identity.slugify(producer.displayName),
+      updatedAt: producer.updatedAt.toISOString(),
+      hasCustomStore: Boolean(
+        this.publicLanding({
+          producerLanding: producer.producerLanding
+            ? {
+                enabled: producer.producerLanding.enabled,
+                heroTitle: null,
+                heroSubtitle: null,
+                logoUrl: null,
+                coverUrl: null,
+                primaryColor: '#d8fa6d',
+                secondaryColor: '#ff846c',
+                seoTitle: null,
+                seoDescription: null,
+                document: null,
+              }
+            : null,
+          producerSubscription: producer.producerSubscription,
+        }),
+      ),
+    }));
+  }
+
   async getPublicProducer(handle: string): Promise<{
     producer: {
       id: string;
@@ -582,6 +674,86 @@ export class CatalogService {
     }
     const likeCount = await this.prisma.beatLike.count({ where: { beatId } });
     return { beatId, liked, likeCount };
+  }
+
+  async listComments(beatId: string) {
+    await this.assertPublicBeat(beatId);
+    const items = await this.prisma.beatComment.findMany({
+      where: { beatId },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+      select: {
+        id: true,
+        authorName: true,
+        content: true,
+        isAnonymous: true,
+        createdAt: true,
+      },
+    });
+    const total = await this.prisma.beatComment.count({ where: { beatId } });
+    return {
+      items: items.map((item) => ({ ...item, createdAt: item.createdAt.toISOString() })),
+      total,
+    };
+  }
+
+  async createComment(beatId: string, dto: CreateBeatCommentDto, userId?: string) {
+    const beat = await this.assertPublicBeat(beatId);
+    const anonymous = dto.anonymous ?? !userId;
+    if (!anonymous && !userId) {
+      throw new BadRequestException('Iniciá sesión para comentar con tu nombre.');
+    }
+
+    const content = dto.content.trim();
+    if (!content) throw new BadRequestException('El comentario no puede estar vacío.');
+
+    let authorName: string | null = null;
+    if (anonymous) {
+      authorName = dto.displayName?.trim() || null;
+    } else if (userId) {
+      const user = await this.prisma.user.findUnique({
+        where: { id: userId },
+        select: { displayName: true },
+      });
+      authorName = user?.displayName ?? null;
+    }
+
+    const comment = await this.prisma.beatComment.create({
+      data: {
+        beatId,
+        userId: anonymous ? null : (userId ?? null),
+        authorName,
+        content,
+        isAnonymous: anonymous,
+      },
+      select: {
+        id: true,
+        authorName: true,
+        content: true,
+        isAnonymous: true,
+        createdAt: true,
+      },
+    });
+
+    return {
+      ...comment,
+      beatId: beat.id,
+      createdAt: comment.createdAt.toISOString(),
+    };
+  }
+
+  private async assertPublicBeat(beatId: string) {
+    const beat = await this.prisma.beat.findFirst({
+      where: {
+        id: beatId,
+        status: BeatStatus.PUBLISHED,
+        OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
+        owner: { isActive: true, role: 'PRODUCER' },
+      },
+      select: { id: true },
+    });
+    if (!beat) throw new NotFoundException('Beat no encontrado.');
+    return beat;
   }
 
   async toggleProducerFavorite(handle: string, userId: string) {

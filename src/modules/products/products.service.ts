@@ -444,6 +444,25 @@ export class ProductsService {
     }));
   }
 
+  async getPublicServiceOffering(idOrSlug: string) {
+    const offering = await this.prisma.serviceOffering.findFirst({
+      where: {
+        OR: [{ id: idOrSlug }, { slug: idOrSlug }],
+        status: ServiceOfferingStatus.PUBLISHED,
+        owner: { isActive: true, role: 'PRODUCER' },
+      },
+      include: { owner: { select: { username: true, displayName: true } } },
+    });
+    if (!offering) throw new NotFoundException('Servicio no encontrado.');
+    return {
+      ...this.serviceOfferingView(offering),
+      producer: {
+        username: offering.owner.username ?? this.identity.slugify(offering.owner.displayName),
+        displayName: offering.owner.displayName,
+      },
+    };
+  }
+
   async createServiceOrder(buyerId: string, dto: CreateServiceOrderDto) {
     const offering = await this.prisma.serviceOffering.findFirst({
       where: {

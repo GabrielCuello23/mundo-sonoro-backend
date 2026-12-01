@@ -112,6 +112,12 @@ export class PublicPlaylistsController {
   constructor(private readonly playlists: PlaylistsService) {}
 
   @Public()
+  @Get()
+  list() {
+    return this.playlists.listPublicIndex();
+  }
+
+  @Public()
   @Get(':slug')
   get(@Param('slug') slug: string) {
     return this.playlists.getPublic(slug);

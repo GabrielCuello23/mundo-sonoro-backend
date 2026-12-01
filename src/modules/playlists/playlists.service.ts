@@ -213,6 +213,18 @@ export class PlaylistsService {
     };
   }
 
+  async listPublicIndex() {
+    const playlists = await this.prisma.playlist.findMany({
+      where: { isPublic: true },
+      select: { slug: true, updatedAt: true },
+      orderBy: { updatedAt: 'desc' },
+    });
+    return playlists.map((playlist) => ({
+      slug: playlist.slug,
+      updatedAt: playlist.updatedAt.toISOString(),
+    }));
+  }
+
   private async assertOwner(ownerId: string, id: string) {
     const playlist = await this.prisma.playlist.findFirst({
       where: { id, ownerId },
