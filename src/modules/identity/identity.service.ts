@@ -126,7 +126,7 @@ export class IdentityService {
             freeAccessEndsAt: ticketCode ? freeAccessEndsAt : undefined,
             currentPeriodStartedAt: ticketCode ? startedAt : undefined,
             currentPeriodEndsAt: ticketCode ? freeAccessEndsAt : undefined,
-            monthlyPriceCents: 1_500_000,
+            monthlyPriceCents: 100,
             currency: 'ARS',
             lastPaymentStatus: ticketCode ? 'free_ticket' : undefined,
             lastPaymentAt: ticketCode ? startedAt : undefined,

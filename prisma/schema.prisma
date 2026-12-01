@@ -1267,7 +1267,7 @@ model ProducerSubscription {
   freeAccessEndsAt          DateTime?
   currentPeriodStartedAt    DateTime?
   currentPeriodEndsAt       DateTime?
-  monthlyPriceCents         Int                        @default(1500000)
+  monthlyPriceCents         Int                        @default(100)
   currency                  String                     @default("ARS") @db.VarChar(3)
   providerPaymentId         String?                    @unique @db.VarChar(120)
   providerOrderId           String?                    @unique @db.VarChar(120)

@@ -7,8 +7,8 @@ import { ListSubscriptionTicketsDto } from './dto/list-subscription-tickets.dto'
 
 export const PRODUCER_TRIAL_DAYS = 7;
 export const PRODUCER_TRIAL_BEAT_LIMIT = 10;
-export const PRODUCER_MONTHLY_PRICE_CENTS = 1_500_000;
-export const PRODUCER_PRO_PRICE_CENTS = 2_000_000;
+export const PRODUCER_MONTHLY_PRICE_CENTS = 100;
+export const PRODUCER_PRO_PRICE_CENTS = 100;
 export const PRODUCER_MONTHLY_CURRENCY = 'ARS';
 
 export const PRODUCER_PLAN_PRICES = {
