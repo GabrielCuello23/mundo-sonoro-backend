@@ -297,6 +297,7 @@ export class FilesService {
     this.client = new S3Client({
       region: 'auto',
       endpoint,
+      forcePathStyle: true,
       credentials: { accessKeyId, secretAccessKey },
     });
     return this.client;

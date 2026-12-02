@@ -29,6 +29,7 @@ import { RateLimitGuard } from './common/guards/rate-limit.guard';
 import { RedisRateLimitService } from './common/services/redis-rate-limit.service';
 import { RetentionCleanupService } from './common/services/retention-cleanup.service';
 import { MembershipsModule } from './modules/memberships/memberships.module';
+import { AssistantModule } from './modules/assistant/assistant.module';
 
 @Module({
   imports: [
@@ -58,6 +59,7 @@ import { MembershipsModule } from './modules/memberships/memberships.module';
     RankingsModule,
     ProductsModule,
     MembershipsModule,
+    AssistantModule,
   ],
   providers: [
     RedisRateLimitService,

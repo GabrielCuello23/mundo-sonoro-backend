@@ -9,5 +9,6 @@ import { FilesModule } from '../files/files.module';
   imports: [IdentityModule, SubscriptionsModule, FilesModule],
   controllers: [UsersController],
   providers: [UsersService],
+  exports: [UsersService],
 })
 export class UsersModule {}

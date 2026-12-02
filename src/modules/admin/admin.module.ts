@@ -16,5 +16,6 @@ import { BuyerDashboardController } from './buyer-dashboard.controller';
     BuyerDashboardController,
   ],
   providers: [AdminService],
+  exports: [AdminService],
 })
 export class AdminModule {}

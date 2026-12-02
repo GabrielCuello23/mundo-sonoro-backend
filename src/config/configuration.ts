@@ -52,6 +52,10 @@ export default () => ({
     redirectUri:
       process.env.GOOGLE_REDIRECT_URI ?? 'http://localhost:3001/api/v1/auth/google/callback',
   },
+  ai: {
+    openAiApiKey: process.env.OPENAI_API_KEY,
+    openAiModel: process.env.OPENAI_MODEL ?? 'gpt-4o-mini',
+  },
   mercadopago: {
     appId: process.env.MERCADOPAGO_APP_ID,
     clientSecret: process.env.MERCADOPAGO_CLIENT_SECRET,

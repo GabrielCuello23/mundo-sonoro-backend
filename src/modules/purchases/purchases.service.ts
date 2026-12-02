@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { BeatFileRole, FileAssetStatus, OrderStatus, Prisma } from '@prisma/client';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { PrismaService } from '../../database/prisma.service';
@@ -106,9 +106,13 @@ export class PurchasesService {
   }
 
   async listDownloads(id: string, userId?: string, accessToken?: string) {
-    await this.getPurchase(id, userId, accessToken);
-    const purchase = await this.prisma.order.findUnique({
-      where: { id },
+    const purchaseAccess = await this.getPurchase(id, userId, accessToken);
+    if (purchaseAccess.status !== OrderStatus.PAID) {
+      throw new BadRequestException('La descarga solo está disponible para compras pagadas.');
+    }
+
+    const purchase = await this.prisma.order.findFirst({
+      where: { id, status: OrderStatus.PAID },
       include: {
         items: {
           orderBy: { createdAt: 'asc' },
@@ -129,14 +133,27 @@ export class PurchasesService {
     if (!purchase) throw new NotFoundException('Compra no encontrada.');
     const downloads = [];
     for (const item of purchase.items) {
-      const attached =
-        item.beat.files.length > 0
-          ? item.beat.files.map((file) => ({
-              role: file.role,
-              label: file.label,
-              asset: file.asset,
-            }))
-          : [{ role: 'MASTER', label: 'Master', asset: item.beat.audioAsset }];
+      const masterFile = item.beat.files.find((file) => file.role === BeatFileRole.MASTER);
+      const attached = [
+        masterFile
+          ? {
+              role: masterFile.role,
+              label: masterFile.label,
+              asset: masterFile.asset,
+            }
+          : { role: BeatFileRole.MASTER, label: 'Master', asset: item.beat.audioAsset },
+        ...item.beat.files
+          .filter(
+            (file) =>
+              file.role !== BeatFileRole.MASTER &&
+              this.isFileIncludedInLicense(file.role, item.includesStems),
+          )
+          .map((file) => ({
+            role: file.role,
+            label: file.label,
+            asset: file.asset,
+          })),
+      ].filter((file) => file.asset.status === FileAssetStatus.READY);
       for (const file of attached) {
         const signed = await this.files.withUrl(file.asset);
         await this.prisma.beatEvent.create({
@@ -159,6 +176,10 @@ export class PurchasesService {
       }
     }
     return { orderId: id, downloads };
+  }
+
+  private isFileIncludedInLicense(role: BeatFileRole, includesStems: boolean): boolean {
+    return role !== BeatFileRole.STEMS || includesStems;
   }
 
   async listContracts(id: string, userId?: string, accessToken?: string) {
