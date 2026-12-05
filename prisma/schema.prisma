@@ -33,6 +33,11 @@ enum AuthProvider {
   GOOGLE
 }
 
+enum LegalDocumentType {
+  TERMS
+  PRIVACY
+}
+
 enum FileAssetStatus {
   PENDING
   SCANNING
@@ -291,6 +296,8 @@ model User {
   beatComments                 BeatComment[]
   favoriteProducers            ProducerFavorite[]
   favoritedBy                  ProducerFavorite[]           @relation("FavoritedProducer")
+  followingProducers           ProducerFollow[]             @relation("ProducerFollows")
+  producerFollowers            ProducerFollow[]             @relation("ProducerFollowers")
   rewardAccount                RewardAccount?
   referredOrders               Order[]                      @relation("ReferralProducer")
   offersMade                   Offer[]                      @relation("BuyerOffers")
@@ -301,9 +308,25 @@ model User {
   membershipSubscriptions      MembershipSubscription[]     @relation("MembershipSubscriber")
   assistantConversations       AssistantConversation[]
   supportTickets               SupportTicket[]              @relation("SupportTicketReporter")
+  legalConsents                LegalConsent[]
 
   @@index([role])
   @@map("users")
+}
+
+model LegalConsent {
+  id          String            @id @default(uuid()) @db.Uuid
+  userId      String            @db.Uuid
+  document    LegalDocumentType
+  version     String            @db.VarChar(32)
+  acceptedAt  DateTime          @default(now())
+  ipAddress   String?           @db.VarChar(64)
+  userAgent   String?           @db.VarChar(512)
+  user        User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, document, version])
+  @@index([userId, acceptedAt])
+  @@map("legal_consents")
 }
 
 model AuthIdentity {
@@ -846,6 +869,20 @@ model ProducerFavorite {
   @@index([userId, createdAt])
   @@index([producerId, createdAt])
   @@map("producer_favorites")
+}
+
+model ProducerFollow {
+  id         String   @id @default(uuid()) @db.Uuid
+  followerId String   @db.Uuid
+  producerId String   @db.Uuid
+  createdAt  DateTime @default(now())
+  follower   User     @relation("ProducerFollows", fields: [followerId], references: [id], onDelete: Cascade)
+  producer   User     @relation("ProducerFollowers", fields: [producerId], references: [id], onDelete: Cascade)
+
+  @@unique([followerId, producerId])
+  @@index([producerId, createdAt])
+  @@index([followerId, createdAt])
+  @@map("producer_follows")
 }
 
 model Playlist {

@@ -71,6 +71,9 @@ export class CreateMercadoPagoPaymentDto {
   @IsBoolean()
   acceptLicenseTerms!: boolean;
 
+  @IsBoolean()
+  acceptPlatformTerms!: boolean;
+
   @IsString()
   token!: string;
 

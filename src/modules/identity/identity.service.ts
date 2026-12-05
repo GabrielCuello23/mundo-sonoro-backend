@@ -10,6 +10,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import {
   AuthProvider,
+  LegalDocumentType,
   ProducerPlan,
   ProducerSubscriptionStatus,
   User,
@@ -53,6 +54,11 @@ export interface SessionContext {
   userAgent?: string;
 }
 
+const LEGAL_DOCUMENT_VERSIONS = {
+  terms: '2026-12-02',
+  privacy: '2026-12-02',
+} as const;
+
 @Injectable()
 export class IdentityService {
   private readonly logger = new Logger(IdentityService.name);
@@ -64,6 +70,11 @@ export class IdentityService {
   ) {}
 
   async register(dto: RegisterDto, context?: SessionContext): Promise<AuthResult> {
+    if (!dto.acceptedLegalDocuments) {
+      throw new BadRequestException(
+        'Debés aceptar los Términos de uso y la Política de privacidad para crear una cuenta.',
+      );
+    }
     const email = this.normalizeEmail(dto.email);
     const requestedRole = dto.role ?? UserRole.BUYER;
     const existing = await this.prisma.user.findUnique({
@@ -151,6 +162,25 @@ export class IdentityService {
           });
         }
       }
+
+      await transaction.legalConsent.createMany({
+        data: [
+          {
+            userId: createdUser.id,
+            document: LegalDocumentType.TERMS,
+            version: LEGAL_DOCUMENT_VERSIONS.terms,
+            ipAddress: context?.ipAddress,
+            userAgent: context?.userAgent,
+          },
+          {
+            userId: createdUser.id,
+            document: LegalDocumentType.PRIVACY,
+            version: LEGAL_DOCUMENT_VERSIONS.privacy,
+            ipAddress: context?.ipAddress,
+            userAgent: context?.userAgent,
+          },
+        ],
+      });
 
       return createdUser;
     });

@@ -17,6 +17,7 @@ import {
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { randomUUID } from 'node:crypto';
 import { basename, extname } from 'node:path';
+import { Readable } from 'node:stream';
 import { PrismaService } from '../../database/prisma.service';
 import { CreateUploadIntentDto } from './dto/create-upload-intent.dto';
 import { FileScanQueueService } from './file-scan-queue.service';
@@ -46,6 +47,16 @@ const DOWNLOAD_FORMATS = {
 
 const MAX_FILE_SIZE_BYTES = 1_073_741_824;
 const MAX_OWNER_STORAGE_BYTES = 10 * 1_073_741_824;
+
+type MusicMetadataModule = typeof import('music-metadata');
+let musicMetadataModulePromise: Promise<MusicMetadataModule> | undefined;
+
+const loadMusicMetadata = (): Promise<MusicMetadataModule> => {
+  musicMetadataModulePromise ??= new Function('specifier', 'return import(specifier)')(
+    'music-metadata',
+  ) as Promise<MusicMetadataModule>;
+  return musicMetadataModulePromise;
+};
 
 export interface FileAssetView {
   id: string;
@@ -174,6 +185,9 @@ export class FilesService {
       }
       const header = await this.readObjectHeader(asset.objectKey);
       this.assertFileSignature(asset, header);
+      if (asset.kind === FileAssetKind.AUDIO) {
+        await this.assertPlayableAudio(asset);
+      }
       const updated = await this.prisma.fileAsset.update({
         where: { id: asset.id },
         data: {
@@ -348,6 +362,43 @@ export class FilesService {
       chunks.push(Buffer.from(chunk));
     }
     return Buffer.concat(chunks).subarray(0, 32);
+  }
+
+  private async assertPlayableAudio(asset: FileAsset): Promise<void> {
+    const object = await this.getClient().send(
+      new GetObjectCommand({ Bucket: this.bucket(), Key: asset.objectKey }),
+    );
+    if (!object.Body) {
+      throw new BadRequestException({
+        code: 'AUDIO_NOT_PLAYABLE',
+        message: 'El audio subido está vacío.',
+      });
+    }
+    try {
+      const { parseStream } = await loadMusicMetadata();
+      const metadata = await parseStream(
+        Readable.from(object.Body as AsyncIterable<Uint8Array>),
+        asset.mimeType,
+        { duration: true, skipCovers: true },
+      );
+      const duration = metadata.format.duration;
+      const hasAudioTrack = metadata.format.trackInfo.some(
+        (track) => track.type === 1 || Boolean(track.audio),
+      );
+      if (!hasAudioTrack || !duration || !Number.isFinite(duration) || duration <= 0) {
+        throw new BadRequestException({
+          code: 'AUDIO_NOT_PLAYABLE',
+          message: 'El audio subido no contiene una pista reproducible.',
+        });
+      }
+    } catch (error) {
+      if (error instanceof BadRequestException) throw error;
+      this.logger.warn(`No se pudo leer el audio ${asset.id}: ${String(error)}`);
+      throw new BadRequestException({
+        code: 'AUDIO_NOT_PLAYABLE',
+        message: 'El audio subido está dañado o no se puede reproducir.',
+      });
+    }
   }
 
   private assertFileSignature(asset: FileAsset, header: Buffer): void {

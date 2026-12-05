@@ -207,6 +207,10 @@ export class PaymentsService {
       throw new BadRequestException(
         'Debés aceptar el resumen de derechos y las condiciones de la licencia.',
       );
+    if (!dto.acceptPlatformTerms)
+      throw new BadRequestException(
+        'Debés aceptar los Términos de uso y la Política de privacidad.',
+      );
     if (buyerId) {
       const buyer = await this.prisma.user.findUnique({
         where: { id: buyerId },

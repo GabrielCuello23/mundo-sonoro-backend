@@ -43,4 +43,7 @@ export class RegisterDto {
   @IsString()
   @Matches(/^\d{9}$/, { message: 'El código debe tener exactamente 9 dígitos.' })
   subscriptionTicketCode?: string;
+
+  @IsBoolean()
+  acceptedLegalDocuments!: boolean;
 }

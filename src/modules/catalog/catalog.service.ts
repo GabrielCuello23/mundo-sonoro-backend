@@ -430,6 +430,8 @@ export class CatalogService {
       socialLinks: unknown;
       paypalEmail: string | null;
       avatarUrl: string | null;
+      followersCount: number;
+      followingCount: number;
       paymentMethods: { mercadopago: boolean; paypal: boolean };
     };
     landing: {
@@ -540,6 +542,11 @@ export class CatalogService {
     }
     if (!producer) throw new NotFoundException('Productor no encontrado.');
 
+    const [followersCount, followingCount] = await Promise.all([
+      this.prisma.producerFollow.count({ where: { producerId: producer.id } }),
+      this.prisma.producerFollow.count({ where: { followerId: producer.id } }),
+    ]);
+
     const avatar =
       producer.avatarAsset?.status === FileAssetStatus.READY
         ? await this.files.withUrl(producer.avatarAsset)
@@ -586,6 +593,8 @@ export class CatalogService {
         socialLinks: producer.socialLinks,
         paypalEmail: producer.paypalEmail,
         avatarUrl: avatar?.imageUrl ?? null,
+        followersCount,
+        followingCount,
         paymentMethods: {
           mercadopago: Boolean(producer.mercadopagoConnection),
           paypal: Boolean(producer.paypalEmail),
@@ -771,6 +780,47 @@ export class CatalogService {
       : (await this.prisma.producerFavorite.create({ data: { userId, producerId: producer.id } }),
         true);
     return { producerId: producer.id, favorited, displayName: producer.displayName };
+  }
+
+  async toggleProducerFollow(handle: string, userId: string) {
+    const producer = await this.findPublicProducer(handle);
+    if (producer.id === userId) throw new BadRequestException('No podés seguirte a vos mismo.');
+    const existing = await this.prisma.producerFollow.findUnique({
+      where: { followerId_producerId: { followerId: userId, producerId: producer.id } },
+    });
+    const following = existing
+      ? (await this.prisma.producerFollow.delete({ where: { id: existing.id } }), false)
+      : (await this.prisma.producerFollow.create({
+          data: { followerId: userId, producerId: producer.id },
+        }),
+        true);
+    const followersCount = await this.prisma.producerFollow.count({
+      where: { producerId: producer.id },
+    });
+    return {
+      producerId: producer.id,
+      following,
+      followersCount,
+      displayName: producer.displayName,
+    };
+  }
+
+  private async findPublicProducer(handle: string): Promise<{ id: string; displayName: string }> {
+    const normalizedHandle = this.identity.slugify(decodeURIComponent(handle));
+    const producer = await this.prisma.user.findFirst({
+      where: { isActive: true, role: 'PRODUCER', username: normalizedHandle },
+      select: { id: true, displayName: true },
+    });
+    if (producer) return producer;
+    const candidates = await this.prisma.user.findMany({
+      where: { isActive: true, role: 'PRODUCER' },
+      select: { id: true, username: true, displayName: true },
+    });
+    const fallback = candidates.find(
+      (candidate) => this.identity.slugify(candidate.displayName) === normalizedHandle,
+    );
+    if (!fallback) throw new NotFoundException('Productor no encontrado.');
+    return { id: fallback.id, displayName: fallback.displayName };
   }
 
   async trackEvent(beatId: string, dto: TrackBeatEventDto) {

@@ -117,6 +117,14 @@ export class PublicProducerController {
       );
     return this.catalog.toggleProducerFavorite(handle, request.user.id);
   }
+
+  @Public()
+  @Post(':handle/follow')
+  toggleFollow(@Req() request: AuthenticatedRequest, @Param('handle') handle: string) {
+    if (!request.user)
+      throw new UnauthorizedException('Registrate o iniciá sesión para seguir productores.');
+    return this.catalog.toggleProducerFollow(handle, request.user.id);
+  }
 }
 
 @Controller('public/catalog')
