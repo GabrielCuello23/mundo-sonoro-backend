@@ -5,6 +5,7 @@ import { PrismaService } from '../../database/prisma.service';
 import { PublicUser } from '../identity/identity.service';
 import { AdminService } from '../admin/admin.service';
 import { UsersService } from '../users/users.service';
+import { RankingsService } from '../rankings/rankings.service';
 import { SendAssistantMessageDto } from './dto/send-message.dto';
 
 type AssistantAction = { type: 'navigate' | 'ticket'; path?: string; label?: string; id?: string };
@@ -26,6 +27,7 @@ export class AssistantService {
     private readonly config: ConfigService,
     private readonly admin: AdminService,
     private readonly users: UsersService,
+    private readonly rankings: RankingsService,
   ) {}
 
   async listConversations(userId: string) {
@@ -120,6 +122,37 @@ export class AssistantService {
 
     if (
       this.hasAny(normalized, [
+        'ranking',
+        'rankings',
+        'clasificacion',
+        'clasificación',
+        'leaderboard',
+        'rangliste',
+        'classement',
+        'classifica',
+      ])
+    ) {
+      if (!this.hasResource(user.role, 'rankings')) {
+        return { content: this.t(language, 'noAccess') };
+      }
+      if (
+        this.hasAny(normalized, [
+          'actual',
+          'actuales',
+          'actualmente',
+          'hoy',
+          'current',
+          'today',
+          'top',
+          'mejores',
+        ])
+      ) {
+        return this.currentRankings(language);
+      }
+    }
+
+    if (
+      this.hasAny(normalized, [
         'reportar un error',
         'reportar error',
         'report an error',
@@ -204,6 +237,27 @@ export class AssistantService {
     if (knowledge) return knowledge;
 
     return this.askModel(user, language, history, content);
+  }
+
+  private async currentRankings(language: AssistantLanguage): Promise<AssistantResult> {
+    const rankings = await this.rankings.getRankings();
+    const publishers = rankings.topPublishers
+      .slice(0, 5)
+      .map(
+        (item) => `${item.rank}. ${item.storeName || item.displayName} (${item.publishedBeats})`,
+      );
+    const sellers = rankings.topSellers
+      .slice(0, 5)
+      .map((item) => `${item.rank}. ${item.storeName || item.displayName} (${item.sales})`);
+    return {
+      content: this.t(language, 'currentRankings', publishers.join('\n'), sellers.join('\n')),
+      action: { type: 'navigate', path: '/rankings' },
+      metadata: {
+        topPublishers: rankings.topPublishers.slice(0, 5),
+        topSellers: rankings.topSellers.slice(0, 5),
+        generatedAt: rankings.generatedAt,
+      },
+    };
   }
 
   private async updateMusicPreferences(
@@ -326,6 +380,197 @@ export class AssistantService {
     user: PublicUser,
     language: AssistantLanguage,
   ): AssistantResult | null {
+    if (this.hasAny(normalized, ['pedido', 'pedidos'])) {
+      const resource = user.role === UserRole.BUYER ? 'purchases' : 'orders';
+      const path = user.role === UserRole.BUYER ? '/purchases' : '/orders';
+      if (!this.hasResource(user.role, resource)) {
+        return { content: this.t(language, 'noAccess') };
+      }
+      return {
+        content: this.t(language, 'moduleLink', this.moduleName(language, resource)),
+        action: { type: 'navigate', path },
+      };
+    }
+    const modules: Array<{ resource: string; path: string; terms: string[] }> = [
+      {
+        resource: 'dashboard',
+        path: '/',
+        terms: [
+          'dashboard',
+          'panel principal',
+          'inicio',
+          'resumen',
+          'painel',
+          'cruscotto',
+          'tableau de bord',
+        ],
+      },
+      {
+        resource: 'users',
+        path: '/users',
+        terms: ['usuarios', 'users', 'clientes', 'usuários', 'utenti', 'benutzer', 'utilisateurs'],
+      },
+      {
+        resource: 'producers',
+        path: '/producers',
+        terms: [
+          'productores',
+          'producers',
+          'produtores',
+          'produttori',
+          'produzenten',
+          'producteurs',
+        ],
+      },
+      {
+        resource: 'catalog',
+        path: '/catalog',
+        terms: [
+          'catalogo',
+          'catalog',
+          'beats',
+          'catalogo de beats',
+          'catálogo',
+          'catalogue',
+          'katalog',
+          'catalogo',
+        ],
+      },
+      {
+        resource: 'products',
+        path: '/products',
+        terms: [
+          'productos',
+          'kits y servicios',
+          'sound kits',
+          'servicios',
+          'produtos',
+          'prodotti',
+          'produkte',
+          'produits',
+        ],
+      },
+      {
+        resource: 'memberships',
+        path: '/memberships',
+        terms: [
+          'membresias',
+          'membresías',
+          'suscripciones de fans',
+          'memberships',
+          'assinaturas',
+          'abbonamenti',
+          'mitgliedschaften',
+          'abonnements',
+        ],
+      },
+      {
+        resource: 'offers',
+        path: '/offers',
+        terms: ['ofertas', 'descuentos', 'offers', 'ofertas', 'offerte', 'angebote'],
+      },
+      {
+        resource: 'orders',
+        path: '/orders',
+        terms: ['ordenes', 'órdenes', 'ventas', 'orders', 'ordini', 'bestellungen', 'commandes'],
+      },
+      {
+        resource: 'payments',
+        path: '/payments',
+        terms: ['pagos', 'payments', 'pagamentos', 'pagamenti', 'zahlungen', 'paiements'],
+      },
+      {
+        resource: 'files',
+        path: '/files',
+        terms: ['archivos', 'files', 'almacenamiento', 'arquivos', 'dateien', 'fichiers'],
+      },
+      {
+        resource: 'purchases',
+        path: '/purchases',
+        terms: ['compras', 'purchases', 'acquisti', 'käufe', 'achats'],
+      },
+      {
+        resource: 'playlists',
+        path: '/playlists',
+        terms: ['playlist', 'playlists', 'listas de reproduccion', 'listas de reproducción'],
+      },
+      {
+        resource: 'rewards',
+        path: '/rewards',
+        terms: ['recompensas', 'rewards', 'premi', 'prämien', 'récompenses'],
+      },
+      {
+        resource: 'rankings',
+        path: '/rankings',
+        terms: ['ranking', 'rankings', 'clasificacion', 'clasificación'],
+      },
+      {
+        resource: 'subscriptionTickets',
+        path: '/codes',
+        terms: [
+          'codigos de suscripcion',
+          'códigos de suscripción',
+          'codigos',
+          'códigos',
+          'codes',
+          'códigos',
+          'codici',
+        ],
+      },
+      {
+        resource: 'profile',
+        path: '/settings/profile',
+        terms: [
+          'perfil',
+          'mi bio',
+          'mis gustos',
+          'configuracion de perfil',
+          'profile',
+          'profil',
+          'profilo',
+          'profil',
+        ],
+      },
+      {
+        resource: 'licenses',
+        path: '/settings/licenses',
+        terms: [
+          'licencias',
+          'configuracion de licencias',
+          'licenses',
+          'licenças',
+          'licenze',
+          'lizenzen',
+          'licences',
+        ],
+      },
+      {
+        resource: 'landing',
+        path: '/settings/landing',
+        terms: [
+          'mi landing',
+          'landing de productor',
+          'pagina de productor',
+          'meu landing',
+          'mia landing',
+          'meine landingpage',
+        ],
+      },
+    ];
+    const requestedModule = modules.find((item) => this.hasAny(normalized, item.terms));
+    if (requestedModule) {
+      if (!this.hasResource(user.role, requestedModule.resource)) {
+        return { content: this.t(language, 'noAccess') };
+      }
+      return {
+        content: this.t(
+          language,
+          'moduleLink',
+          this.moduleName(language, requestedModule.resource),
+        ),
+        action: { type: 'navigate', path: requestedModule.path },
+      };
+    }
     if (this.hasAny(normalized, ['perfil', 'mi bio', 'mis gustos']))
       return {
         content: this.t(language, 'profileLink'),
@@ -361,6 +606,191 @@ export class AssistantService {
         },
       };
     return null;
+  }
+
+  private hasResource(role: UserRole, resource: string): boolean {
+    const access: Record<UserRole, readonly string[]> = {
+      SUPERADMIN: [
+        'dashboard',
+        'users',
+        'producers',
+        'catalog',
+        'products',
+        'orders',
+        'payments',
+        'files',
+        'playlists',
+        'rewards',
+        'rankings',
+        'subscriptionTickets',
+        'audit',
+        'settings',
+        'profile',
+        'licenses',
+      ],
+      ADMIN: [
+        'dashboard',
+        'users',
+        'producers',
+        'catalog',
+        'products',
+        'orders',
+        'payments',
+        'files',
+        'playlists',
+        'rewards',
+        'rankings',
+        'subscriptionTickets',
+        'audit',
+        'settings',
+        'profile',
+        'licenses',
+      ],
+      STAFF: ['producers', 'playlists', 'rankings', 'profile'],
+      PRODUCER: [
+        'dashboard',
+        'catalog',
+        'products',
+        'memberships',
+        'offers',
+        'orders',
+        'files',
+        'playlists',
+        'rewards',
+        'rankings',
+        'profile',
+        'licenses',
+        'landing',
+      ],
+      BUYER: ['dashboard', 'profile', 'purchases', 'offers', 'playlists', 'rankings'],
+    };
+    return access[role].includes(resource);
+  }
+
+  private moduleName(language: AssistantLanguage, resource: string): string {
+    const names: Record<AssistantLanguage, Record<string, string>> = {
+      es: {
+        dashboard: 'el dashboard',
+        users: 'Usuarios',
+        producers: 'Productores',
+        catalog: 'Catálogo',
+        products: 'Productos',
+        memberships: 'Membresías',
+        offers: 'Ofertas',
+        orders: 'Órdenes',
+        payments: 'Pagos',
+        files: 'Archivos',
+        purchases: 'Compras',
+        playlists: 'Playlists',
+        rewards: 'Recompensas',
+        rankings: 'Rankings',
+        subscriptionTickets: 'Códigos',
+        profile: 'tu perfil',
+        licenses: 'Licencias',
+        landing: 'tu landing',
+      },
+      en: {
+        dashboard: 'the dashboard',
+        users: 'Users',
+        producers: 'Producers',
+        catalog: 'Catalog',
+        products: 'Products',
+        memberships: 'Memberships',
+        offers: 'Offers',
+        orders: 'Orders',
+        payments: 'Payments',
+        files: 'Files',
+        purchases: 'Purchases',
+        playlists: 'Playlists',
+        rewards: 'Rewards',
+        rankings: 'Rankings',
+        subscriptionTickets: 'Codes',
+        profile: 'your profile',
+        licenses: 'Licenses',
+        landing: 'your landing page',
+      },
+      pt: {
+        dashboard: 'o painel',
+        users: 'Usuários',
+        producers: 'Produtores',
+        catalog: 'Catálogo',
+        products: 'Produtos',
+        memberships: 'Assinaturas',
+        offers: 'Ofertas',
+        orders: 'Pedidos',
+        payments: 'Pagamentos',
+        files: 'Arquivos',
+        purchases: 'Compras',
+        playlists: 'Playlists',
+        rewards: 'Recompensas',
+        rankings: 'Rankings',
+        subscriptionTickets: 'Códigos',
+        profile: 'seu perfil',
+        licenses: 'Licenças',
+        landing: 'sua página',
+      },
+      it: {
+        dashboard: 'la dashboard',
+        users: 'Utenti',
+        producers: 'Produttori',
+        catalog: 'Catalogo',
+        products: 'Prodotti',
+        memberships: 'Abbonamenti',
+        offers: 'Offerte',
+        orders: 'Ordini',
+        payments: 'Pagamenti',
+        files: 'File',
+        purchases: 'Acquisti',
+        playlists: 'Playlist',
+        rewards: 'Premi',
+        rankings: 'Classifiche',
+        subscriptionTickets: 'Codici',
+        profile: 'il tuo profilo',
+        licenses: 'Licenze',
+        landing: 'la tua pagina',
+      },
+      de: {
+        dashboard: 'das Dashboard',
+        users: 'Benutzer',
+        producers: 'Produzenten',
+        catalog: 'Katalog',
+        products: 'Produkte',
+        memberships: 'Mitgliedschaften',
+        offers: 'Angebote',
+        orders: 'Bestellungen',
+        payments: 'Zahlungen',
+        files: 'Dateien',
+        purchases: 'Käufe',
+        playlists: 'Playlists',
+        rewards: 'Prämien',
+        rankings: 'Ranglisten',
+        subscriptionTickets: 'Codes',
+        profile: 'dein Profil',
+        licenses: 'Lizenzen',
+        landing: 'deine Landingpage',
+      },
+      fr: {
+        dashboard: 'le tableau de bord',
+        users: 'Utilisateurs',
+        producers: 'Producteurs',
+        catalog: 'Catalogue',
+        products: 'Produits',
+        memberships: 'Abonnements',
+        offers: 'Offres',
+        orders: 'Commandes',
+        payments: 'Paiements',
+        files: 'Fichiers',
+        purchases: 'Achats',
+        playlists: 'Playlists',
+        rewards: 'Récompenses',
+        rankings: 'Classements',
+        subscriptionTickets: 'Codes',
+        profile: 'votre profil',
+        licenses: 'Licences',
+        landing: 'votre page',
+      },
+    };
+    return names[language][resource] ?? resource;
   }
 
   private knowledgeAnswer(normalized: string, language: AssistantLanguage): AssistantResult | null {
@@ -484,6 +914,9 @@ export class AssistantService {
         buyerStats: `Tenés ${values[0]} beats guardados y ${values[1]} productores favoritos. Te llevo a tu perfil para seguir explorando.`,
         adminStats: `El marketplace tiene ${values[0]} beats publicados, ${values[1]} órdenes pagadas, ${values[2]} de ingresos brutos y ${values[3]} revisiones pendientes. Te llevo al dashboard.`,
         profileLink: 'Claro, te llevo a tu perfil.',
+        moduleLink: `Claro, te llevo a ${values[0] ?? 'esa sección'}.`,
+        noAccess: 'Ese módulo no está habilitado para tu tipo de usuario.',
+        currentRankings: `Ranking actual de productores:\n${values[0] || 'Todavía no hay datos.'}\n\nRanking actual de ventas:\n${values[1] || 'Todavía no hay datos.'}`,
         catalogLink: 'Te llevo a la sección de catálogo.',
         ordersLink: 'Te llevo a tus órdenes.',
         publishHelp:
@@ -493,7 +926,7 @@ export class AssistantService {
         planHelp: 'La suscripción y el estado del plan se gestionan desde tu perfil.',
         ticketDone: `Abrí el reporte #${values[0]}. Soporte ya puede revisarlo; si querés, agregá más detalles en este chat.`,
         fallback:
-          'Puedo ayudarte con tu perfil, gustos musicales, descripción, catálogo, licencias, estadísticas y reportes de errores. Probá pedir algo concreto, por ejemplo: “cambiá mis gustos a house y jazz”.',
+          'Puedo llevarte a cualquier módulo disponible para tu tipo de usuario o responder consultas sobre sus datos. Por ejemplo: “llevame a Playlists” o “dame el ranking actual”. También puedo ayudarte con tu perfil, gustos musicales y reportes de errores.',
       },
       en: {
         prefsAsk:
@@ -506,6 +939,9 @@ export class AssistantService {
         buyerStats: `You have ${values[0]} liked beats and ${values[1]} favorite producers. I’ll take you to your profile.`,
         adminStats: `The marketplace has ${values[0]} published beats, ${values[1]} paid orders, ${values[2]} in gross revenue and ${values[3]} pending reviews. I’ll take you to the dashboard.`,
         profileLink: 'Sure, I’ll take you to your profile.',
+        moduleLink: `Sure, I’ll take you to ${values[0] ?? 'that section'}.`,
+        noAccess: 'That module is not available for your user role.',
+        currentRankings: `Current producer ranking:\n${values[0] || 'There is no data yet.'}\n\nCurrent sales ranking:\n${values[1] || 'There is no data yet.'}`,
         catalogLink: 'I’ll take you to the catalog.',
         ordersLink: 'I’ll take you to your orders.',
         publishHelp:
@@ -515,7 +951,7 @@ export class AssistantService {
         planHelp: 'Your subscription and plan status are managed from your profile.',
         ticketDone: `I opened report #${values[0]}. Support can review it now; you can add more details in this chat.`,
         fallback:
-          'I can help with your profile, musical tastes, description, catalog, licenses, statistics and error reports. Try a concrete request, such as: “change my tastes to house and jazz”.',
+          'I can open any module available to your user role or answer questions about its data. Try “take me to Playlists” or “show me the current ranking”. I can also help with your profile, preferences and error reports.',
       },
       pt: {
         prefsAsk:
@@ -527,6 +963,9 @@ export class AssistantService {
         buyerStats: `Você tem ${values[0]} beats curtidos e ${values[1]} produtores favoritos. Vou abrir seu perfil.`,
         adminStats: `O marketplace tem ${values[0]} beats publicados, ${values[1]} pedidos pagos, ${values[2]} de receita bruta e ${values[3]} revisões pendentes.`,
         profileLink: 'Vou abrir seu perfil.',
+        moduleLink: `Vou abrir ${values[0] ?? 'essa seção'}.`,
+        noAccess: 'Esse módulo não está disponível para o seu tipo de usuário.',
+        currentRankings: `Ranking atual de produtores:\n${values[0] || 'Ainda não há dados.'}\n\nRanking atual de vendas:\n${values[1] || 'Ainda não há dados.'}`,
         catalogLink: 'Vou abrir o catálogo.',
         ordersLink: 'Vou abrir seus pedidos.',
         publishHelp: 'Abra o catálogo, envie o áudio, complete os dados e escolha as licenças.',
@@ -534,7 +973,7 @@ export class AssistantService {
         planHelp: 'Seu plano é gerenciado no perfil.',
         ticketDone: `Abri o chamado #${values[0]}.`,
         fallback:
-          'Posso ajudar com perfil, gostos musicais, descrição, catálogo, licenças, estatísticas e erros.',
+          'Posso abrir qualquer módulo disponível para o seu tipo de usuário ou responder perguntas sobre os dados dele. Experimente “abra Playlists” ou “mostre o ranking atual”. Também posso ajudar com seu perfil e preferências.',
       },
       it: {
         prefsAsk: 'Dimmi quali generi o artisti vuoi salvare.',
@@ -545,6 +984,9 @@ export class AssistantService {
         buyerStats: `Hai ${values[0]} beat salvati e ${values[1]} produttori preferiti.`,
         adminStats: `Il marketplace ha ${values[0]} beat pubblicati, ${values[1]} ordini pagati, ${values[2]} di ricavi e ${values[3]} revisioni in attesa.`,
         profileLink: 'Apro il tuo profilo.',
+        moduleLink: `Apro ${values[0] ?? 'questa sezione'}.`,
+        noAccess: 'Questo modulo non è disponibile per il tuo tipo di utente.',
+        currentRankings: `Classifica attuale dei produttori:\n${values[0] || 'Non ci sono ancora dati.'}\n\nClassifica attuale delle vendite:\n${values[1] || 'Non ci sono ancora dati.'}`,
         catalogLink: 'Apro il catalogo.',
         ordersLink: 'Apro i tuoi ordini.',
         publishHelp: 'Apri il catalogo, carica l’audio, completa i dati e scegli le licenze.',
@@ -552,7 +994,7 @@ export class AssistantService {
         planHelp: 'Il piano si gestisce dal profilo.',
         ticketDone: `Ho aperto il report #${values[0]}.`,
         fallback:
-          'Posso aiutarti con profilo, gusti musicali, descrizione, catalogo, licenze, statistiche ed errori.',
+          'Posso aprire qualsiasi modulo disponibile per il tuo tipo di utente o rispondere a domande sui suoi dati. Prova “apri Playlist” o “mostra la classifica attuale”. Posso anche aiutarti con il profilo e le preferenze.',
       },
       de: {
         prefsAsk: 'Nenne mir die Genres oder Künstler, die ich speichern soll.',
@@ -563,6 +1005,9 @@ export class AssistantService {
         buyerStats: `Du hast ${values[0]} gespeicherte Beats und ${values[1]} favorisierte Produzenten.`,
         adminStats: `Der Marktplatz hat ${values[0]} veröffentlichte Beats, ${values[1]} bezahlte Bestellungen, ${values[2]} Bruttoumsatz und ${values[3]} ausstehende Prüfungen.`,
         profileLink: 'Ich öffne dein Profil.',
+        moduleLink: `Ich öffne ${values[0] ?? 'diesen Bereich'}.`,
+        noAccess: 'Dieses Modul ist für deine Benutzerrolle nicht verfügbar.',
+        currentRankings: `Aktuelle Produzentenrangliste:\n${values[0] || 'Noch keine Daten vorhanden.'}\n\nAktuelle Verkaufsrangliste:\n${values[1] || 'Noch keine Daten vorhanden.'}`,
         catalogLink: 'Ich öffne den Katalog.',
         ordersLink: 'Ich öffne deine Bestellungen.',
         publishHelp:
@@ -571,7 +1016,7 @@ export class AssistantService {
         planHelp: 'Dein Tarif wird im Profil verwaltet.',
         ticketDone: `Ich habe den Bericht #${values[0]} eröffnet.`,
         fallback:
-          'Ich helfe dir bei Profil, Musikvorlieben, Beschreibung, Katalog, Lizenzen, Statistiken und Fehlern.',
+          'Ich kann jedes Modul öffnen, das für deine Benutzerrolle verfügbar ist, oder Fragen zu dessen Daten beantworten. Frage zum Beispiel „Öffne Playlists“ oder „Zeige die aktuelle Rangliste“. Ich helfe auch bei Profil und Einstellungen.',
       },
       fr: {
         prefsAsk: 'Indiquez les genres ou artistes à enregistrer.',
@@ -582,6 +1027,9 @@ export class AssistantService {
         buyerStats: `Vous avez ${values[0]} beats enregistrés et ${values[1]} producteurs favoris.`,
         adminStats: `La marketplace compte ${values[0]} beats publiés, ${values[1]} commandes payées, ${values[2]} de revenus bruts et ${values[3]} révisions en attente.`,
         profileLink: 'J’ouvre votre profil.',
+        moduleLink: `J’ouvre ${values[0] ?? 'cette section'}.`,
+        noAccess: 'Ce module n’est pas disponible pour votre rôle utilisateur.',
+        currentRankings: `Classement actuel des producteurs :\n${values[0] || 'Aucune donnée pour le moment.'}\n\nClassement actuel des ventes :\n${values[1] || 'Aucune donnée pour le moment.'}`,
         catalogLink: 'J’ouvre le catalogue.',
         ordersLink: 'J’ouvre vos commandes.',
         publishHelp:
@@ -590,7 +1038,7 @@ export class AssistantService {
         planHelp: 'Votre formule se gère depuis le profil.',
         ticketDone: `J’ai ouvert le rapport #${values[0]}.`,
         fallback:
-          'Je peux vous aider avec le profil, les goûts musicaux, la description, le catalogue, les licences, les statistiques et les erreurs.',
+          'Je peux ouvrir tout module disponible pour votre rôle ou répondre aux questions sur ses données. Essayez « ouvrir Playlists » ou « donner le classement actuel ». Je peux aussi vous aider avec votre profil et vos préférences.',
       },
     };
     return messages[language][key] ?? messages.es[key];
