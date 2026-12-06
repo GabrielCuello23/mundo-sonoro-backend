@@ -28,6 +28,8 @@ import { ListPublicCatalogDto } from './dto/list-public-catalog.dto';
 import type { AuthenticatedRequest } from '../../common/guards/session.guard';
 import { ListQueryDto } from '../../common/dto/list-query.dto';
 import { CreateBeatCommentDto } from './dto/create-beat-comment.dto';
+import { ToggleBeatCommentLikeDto } from './dto/toggle-beat-comment-like.dto';
+import { ListBeatCommentsDto } from './dto/list-beat-comments.dto';
 
 @Controller('beats')
 @Roles(UserRole.PRODUCER, UserRole.SUPERADMIN)
@@ -139,8 +141,12 @@ export class PublicCatalogController {
 
   @Public()
   @Get('beats/:id/comments')
-  listComments(@Param('id', new ParseUUIDPipe()) id: string) {
-    return this.catalog.listComments(id);
+  listComments(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Query() query: ListBeatCommentsDto,
+  ) {
+    return this.catalog.listComments(id, query.visitorId, request.user?.id);
   }
 
   @Public()
@@ -151,6 +157,17 @@ export class PublicCatalogController {
     @Body() dto: CreateBeatCommentDto,
   ) {
     return this.catalog.createComment(id, dto, request.user?.id);
+  }
+
+  @Public()
+  @Post('beats/:id/comments/:commentId/like')
+  toggleCommentLike(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('commentId', new ParseUUIDPipe()) commentId: string,
+    @Body() dto: ToggleBeatCommentLikeDto,
+  ) {
+    return this.catalog.toggleCommentLike(id, commentId, dto.visitorId, request.user?.id);
   }
 
   @Public()

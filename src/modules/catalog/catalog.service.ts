@@ -35,6 +35,18 @@ type BeatWithAssets = Beat & {
   _count?: { likes: number };
 };
 
+export type BeatCommentTreeNode = {
+  id: string;
+  authorName: string | null;
+  content: string;
+  isAnonymous: boolean;
+  parentId?: string | null;
+  createdAt: string;
+  likeCount: number;
+  likedByViewer: boolean;
+  replies: BeatCommentTreeNode[];
+};
+
 export interface BeatView {
   id: string;
   title: string;
@@ -685,24 +697,55 @@ export class CatalogService {
     return { beatId, liked, likeCount };
   }
 
-  async listComments(beatId: string) {
+  async listComments(beatId: string, visitorId?: string, userId?: string) {
     await this.assertPublicBeat(beatId);
-    const items = await this.prisma.beatComment.findMany({
+    const rows = await this.prisma.beatComment.findMany({
       where: { beatId },
-      orderBy: { createdAt: 'desc' },
-      take: 50,
+      orderBy: { createdAt: 'asc' },
       select: {
         id: true,
         authorName: true,
         content: true,
         isAnonymous: true,
+        parentId: true,
         createdAt: true,
+        _count: { select: { likes: true } },
+        likes: {
+          where: userId ? { userId } : visitorId ? { visitorId } : { id: { in: [] } },
+          select: { id: true },
+        },
       },
     });
-    const total = await this.prisma.beatComment.count({ where: { beatId } });
+    const byId = new Map<string, BeatCommentTreeNode>();
+    for (const row of rows) {
+      byId.set(row.id, {
+        id: row.id,
+        authorName: row.authorName,
+        content: row.content,
+        isAnonymous: row.isAnonymous,
+        parentId: row.parentId,
+        createdAt: row.createdAt.toISOString(),
+        likeCount: row._count.likes,
+        likedByViewer: row.likes.length > 0,
+        replies: [],
+      });
+    }
+    const items: BeatCommentTreeNode[] = [];
+    for (const comment of byId.values()) {
+      const parent = comment.parentId ? byId.get(comment.parentId) : null;
+      if (parent) parent.replies.push(comment);
+      else items.push(comment);
+      delete comment.parentId;
+    }
+    const sortReplies = (comments: BeatCommentTreeNode[]) => {
+      comments.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      comments.forEach((comment) => sortReplies(comment.replies));
+    };
+    sortReplies(items);
+    items.reverse();
     return {
-      items: items.map((item) => ({ ...item, createdAt: item.createdAt.toISOString() })),
-      total,
+      items,
+      total: rows.length,
     };
   }
 
@@ -715,6 +758,13 @@ export class CatalogService {
 
     const content = dto.content.trim();
     if (!content) throw new BadRequestException('El comentario no puede estar vacío.');
+    if (dto.parentId) {
+      const parent = await this.prisma.beatComment.findFirst({
+        where: { id: dto.parentId, beatId },
+        select: { id: true },
+      });
+      if (!parent) throw new NotFoundException('Comentario no encontrado.');
+    }
 
     let authorName: string | null = null;
     if (anonymous) {
@@ -734,12 +784,14 @@ export class CatalogService {
         authorName,
         content,
         isAnonymous: anonymous,
+        parentId: dto.parentId,
       },
       select: {
         id: true,
         authorName: true,
         content: true,
         isAnonymous: true,
+        parentId: true,
         createdAt: true,
       },
     });
@@ -748,7 +800,35 @@ export class CatalogService {
       ...comment,
       beatId: beat.id,
       createdAt: comment.createdAt.toISOString(),
+      likeCount: 0,
+      likedByViewer: false,
+      replies: [],
     };
+  }
+
+  async toggleCommentLike(beatId: string, commentId: string, visitorId?: string, userId?: string) {
+    if (!userId && !visitorId) throw new BadRequestException('Falta identificar al usuario.');
+    await this.assertPublicBeat(beatId);
+    const comment = await this.prisma.beatComment.findFirst({
+      where: { id: commentId, beatId },
+      select: { id: true },
+    });
+    if (!comment) throw new NotFoundException('Comentario no encontrado.');
+    const existing = userId
+      ? await this.prisma.beatCommentLike.findUnique({
+          where: { commentId_userId: { commentId, userId } },
+        })
+      : await this.prisma.beatCommentLike.findUnique({
+          where: { commentId_visitorId: { commentId, visitorId: visitorId! } },
+        });
+    const liked = existing
+      ? (await this.prisma.beatCommentLike.delete({ where: { id: existing.id } }), false)
+      : (await this.prisma.beatCommentLike.create({
+          data: { commentId, userId: userId ?? null, visitorId: userId ? null : visitorId },
+        }),
+        true);
+    const likeCount = await this.prisma.beatCommentLike.count({ where: { commentId } });
+    return { commentId, liked, likeCount };
   }
 
   private async assertPublicBeat(beatId: string) {

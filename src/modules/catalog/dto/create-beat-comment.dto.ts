@@ -1,4 +1,4 @@
-import { IsBoolean, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsBoolean, IsNotEmpty, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
 
 export class CreateBeatCommentDto {
   @IsString()
@@ -14,4 +14,8 @@ export class CreateBeatCommentDto {
   @IsString()
   @MaxLength(80)
   displayName?: string;
+
+  @IsOptional()
+  @IsUUID()
+  parentId?: string;
 }

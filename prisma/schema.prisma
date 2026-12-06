@@ -294,6 +294,7 @@ model User {
   playlists                    Playlist[]
   beatLikes                    BeatLike[]
   beatComments                 BeatComment[]
+  beatCommentLikes             BeatCommentLike[]
   favoriteProducers            ProducerFavorite[]
   favoritedBy                  ProducerFavorite[]           @relation("FavoritedProducer")
   followingProducers           ProducerFollow[]             @relation("ProducerFollows")
@@ -315,14 +316,14 @@ model User {
 }
 
 model LegalConsent {
-  id          String            @id @default(uuid()) @db.Uuid
-  userId      String            @db.Uuid
-  document    LegalDocumentType
-  version     String            @db.VarChar(32)
-  acceptedAt  DateTime          @default(now())
-  ipAddress   String?           @db.VarChar(64)
-  userAgent   String?           @db.VarChar(512)
-  user        User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id         String            @id @default(uuid()) @db.Uuid
+  userId     String            @db.Uuid
+  document   LegalDocumentType
+  version    String            @db.VarChar(32)
+  acceptedAt DateTime          @default(now())
+  ipAddress  String?           @db.VarChar(64)
+  userAgent  String?           @db.VarChar(512)
+  user       User              @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, document, version])
   @@index([userId, acceptedAt])
@@ -976,19 +977,39 @@ model BeatEvent {
 }
 
 model BeatComment {
-  id          String   @id @default(uuid()) @db.Uuid
-  beatId      String   @db.Uuid
-  userId      String?  @db.Uuid
-  authorName  String?  @db.VarChar(80)
-  content     String   @db.VarChar(2000)
-  isAnonymous Boolean  @default(true)
-  createdAt   DateTime @default(now())
-  beat        Beat     @relation(fields: [beatId], references: [id], onDelete: Cascade)
-  user        User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  id          String            @id @default(uuid()) @db.Uuid
+  beatId      String            @db.Uuid
+  userId      String?           @db.Uuid
+  authorName  String?           @db.VarChar(80)
+  content     String            @db.VarChar(2000)
+  isAnonymous Boolean           @default(true)
+  parentId    String?           @db.Uuid
+  createdAt   DateTime          @default(now())
+  beat        Beat              @relation(fields: [beatId], references: [id], onDelete: Cascade)
+  user        User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
+  parent      BeatComment?      @relation("BeatCommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies     BeatComment[]     @relation("BeatCommentReplies")
+  likes       BeatCommentLike[]
 
   @@index([beatId, createdAt])
   @@index([userId, createdAt])
+  @@index([parentId, createdAt])
   @@map("beat_comments")
+}
+
+model BeatCommentLike {
+  id        String      @id @default(uuid()) @db.Uuid
+  commentId String      @db.Uuid
+  userId    String?     @db.Uuid
+  visitorId String?     @db.Uuid
+  createdAt DateTime    @default(now())
+  comment   BeatComment @relation(fields: [commentId], references: [id], onDelete: Cascade)
+  user      User?       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([commentId, userId])
+  @@unique([commentId, visitorId])
+  @@index([userId, createdAt])
+  @@map("beat_comment_likes")
 }
 
 model BeatLicense {
