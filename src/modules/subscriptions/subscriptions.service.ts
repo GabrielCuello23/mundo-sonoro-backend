@@ -4,6 +4,7 @@ import { randomInt } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service';
 import { RedeemSubscriptionTicketDto } from './dto/redeem-subscription-ticket.dto';
 import { ListSubscriptionTicketsDto } from './dto/list-subscription-tickets.dto';
+import { addCalendarMonths } from './subscription-ticket.utils';
 
 export const PRODUCER_TRIAL_DAYS = 7;
 export const PRODUCER_TRIAL_BEAT_LIMIT = 10;
@@ -65,6 +66,8 @@ export class SubscriptionsService {
         select: {
           id: true,
           code: true,
+          plan: true,
+          accessDurationMonths: true,
           usedAt: true,
           createdAt: true,
           usedBy: {
@@ -89,6 +92,8 @@ export class SubscriptionsService {
       tickets: tickets.map((ticket) => ({
         id: ticket.id,
         code: ticket.code,
+        plan: ticket.plan,
+        accessDurationMonths: ticket.accessDurationMonths,
         status: ticket.usedAt ? 'USED' : 'AVAILABLE',
         createdAt: ticket.createdAt.toISOString(),
         usedAt: ticket.usedAt?.toISOString() ?? null,
@@ -103,14 +108,16 @@ export class SubscriptionsService {
     };
   }
 
-  async createTickets(quantity: number) {
+  async createTickets(quantity: number, plan: ProducerPlan, accessDurationMonths: number) {
     const createdCodes: string[] = [];
 
     await this.prisma.$transaction(async (transaction) => {
       while (createdCodes.length < quantity) {
         const code = randomInt(SUBSCRIPTION_TICKET_MIN, SUBSCRIPTION_TICKET_MAX).toString();
         try {
-          await transaction.producerSubscriptionTicket.create({ data: { code } });
+          await transaction.producerSubscriptionTicket.create({
+            data: { code, plan, accessDurationMonths },
+          });
           createdCodes.push(code);
         } catch (error) {
           if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
@@ -290,8 +297,6 @@ export class SubscriptionsService {
       );
 
     const startedAt = new Date();
-    const endsAt = new Date(startedAt);
-    endsAt.setMonth(endsAt.getMonth() + 1);
 
     return this.prisma.$transaction(async (transaction) => {
       const ticket = await transaction.producerSubscriptionTicket.findUnique({
@@ -299,6 +304,11 @@ export class SubscriptionsService {
       });
       if (!ticket) throw new BadRequestException('El código no existe o no es válido.');
       if (ticket.usedAt) throw new BadRequestException('Este código ya fue utilizado.');
+      if (ticket.plan !== dto.plan) {
+        throw new BadRequestException('SUBSCRIPTION_TICKET_PLAN_MISMATCH');
+      }
+
+      const accessEndsAt = addCalendarMonths(startedAt, ticket.accessDurationMonths);
 
       const claimed = await transaction.producerSubscriptionTicket.updateMany({
         where: { id: ticket.id, usedAt: null },
@@ -310,18 +320,18 @@ export class SubscriptionsService {
         where: { id: subscription.id },
         data: {
           status: ProducerSubscriptionStatus.ACTIVE,
-          plan: dto.plan,
+          plan: ticket.plan,
           pendingPlan: null,
           currentPeriodStartedAt: startedAt,
-          currentPeriodEndsAt: endsAt,
-          freeAccessEndsAt: endsAt,
+          currentPeriodEndsAt: accessEndsAt,
+          freeAccessEndsAt: accessEndsAt,
           providerPaymentId: null,
           providerOrderId: null,
           providerExternalReference: null,
           lastPaymentStatus: 'free_ticket',
           lastPaymentAt: startedAt,
           lastPaymentRaw: { source: 'subscription_ticket', ticketId: ticket.id },
-          monthlyPriceCents: PRODUCER_PLAN_PRICES[dto.plan],
+          monthlyPriceCents: PRODUCER_PLAN_PRICES[ticket.plan],
           currency: PRODUCER_MONTHLY_CURRENCY,
         },
       });
@@ -329,6 +339,7 @@ export class SubscriptionsService {
       return {
         status: 'activated',
         plan: updatedSubscription.plan,
+        accessDurationMonths: ticket.accessDurationMonths,
         freeAccessEndsAt: updatedSubscription.freeAccessEndsAt?.toISOString() ?? null,
       };
     });

@@ -17,7 +17,7 @@ export class AdminSubscriptionTicketsController {
 
   @Post()
   createTickets(@Body() dto: CreateSubscriptionTicketsDto) {
-    return this.subscriptions.createTickets(dto.quantity);
+    return this.subscriptions.createTickets(dto.quantity, dto.plan, dto.accessDurationMonths);
   }
 
   @Delete(':id')

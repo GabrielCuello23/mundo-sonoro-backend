@@ -29,6 +29,7 @@ import { createLoginCodeEmail } from './email-templates/login-code-email';
 import { createEmailVerificationEmail } from './email-templates/email-verification-email';
 import { FilesService } from '../files/files.service';
 import { createReferralCode } from '../rewards/reward-code';
+import { addCalendarMonths } from '../subscriptions/subscription-ticket.utils';
 
 export interface PublicUser {
   id: string;
@@ -123,34 +124,37 @@ export class IdentityService {
       if (createdUser.role === UserRole.PRODUCER) {
         const startedAt = new Date();
         const trialEndsAt = new Date(startedAt.getTime() + 7 * 24 * 60 * 60 * 1000);
-        const freeAccessEndsAt = new Date(startedAt);
-        freeAccessEndsAt.setMonth(freeAccessEndsAt.getMonth() + 1);
+        const ticket = ticketCode
+          ? await transaction.producerSubscriptionTicket.findUnique({
+              where: { code: ticketCode },
+            })
+          : null;
+        if (ticketCode && !ticket) {
+          throw new BadRequestException('El código no existe o no es válido.');
+        }
+        if (ticket?.usedAt) throw new BadRequestException('Este código ya fue utilizado.');
+        const freeAccessEndsAt = ticket
+          ? addCalendarMonths(startedAt, ticket.accessDurationMonths)
+          : null;
         const subscription = await transaction.producerSubscription.create({
           data: {
             userId: createdUser.id,
-            status: ticketCode
-              ? ProducerSubscriptionStatus.ACTIVE
-              : ProducerSubscriptionStatus.TRIAL,
-            plan: ProducerPlan.MONTHLY,
+            status: ticket ? ProducerSubscriptionStatus.ACTIVE : ProducerSubscriptionStatus.TRIAL,
+            plan: ticket?.plan ?? ProducerPlan.MONTHLY,
             trialStartedAt: startedAt,
-            trialEndsAt: ticketCode ? startedAt : trialEndsAt,
-            freeAccessEndsAt: ticketCode ? freeAccessEndsAt : undefined,
-            currentPeriodStartedAt: ticketCode ? startedAt : undefined,
-            currentPeriodEndsAt: ticketCode ? freeAccessEndsAt : undefined,
+            trialEndsAt: ticket ? startedAt : trialEndsAt,
+            freeAccessEndsAt: freeAccessEndsAt ?? undefined,
+            currentPeriodStartedAt: ticket ? startedAt : undefined,
+            currentPeriodEndsAt: freeAccessEndsAt ?? undefined,
             monthlyPriceCents: 100,
             currency: 'ARS',
-            lastPaymentStatus: ticketCode ? 'free_ticket' : undefined,
-            lastPaymentAt: ticketCode ? startedAt : undefined,
-            lastPaymentRaw: ticketCode ? { source: 'registration_ticket' } : undefined,
+            lastPaymentStatus: ticket ? 'free_ticket' : undefined,
+            lastPaymentAt: ticket ? startedAt : undefined,
+            lastPaymentRaw: ticket ? { source: 'registration_ticket' } : undefined,
           },
         });
 
-        if (ticketCode) {
-          const ticket = await transaction.producerSubscriptionTicket.findUnique({
-            where: { code: ticketCode },
-          });
-          if (!ticket) throw new BadRequestException('El código no existe o no es válido.');
-          if (ticket.usedAt) throw new BadRequestException('Este código ya fue utilizado.');
+        if (ticket) {
           const claimed = await transaction.producerSubscriptionTicket.updateMany({
             where: { id: ticket.id, usedAt: null },
             data: { usedAt: startedAt, usedById: createdUser.id },
