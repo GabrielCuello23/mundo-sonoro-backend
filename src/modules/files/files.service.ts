@@ -376,11 +376,10 @@ export class FilesService {
     }
     try {
       const { parseStream } = await loadMusicMetadata();
-      const metadata = await parseStream(
-        Readable.from(object.Body as AsyncIterable<Uint8Array>),
-        asset.mimeType,
-        { duration: true, skipCovers: true },
-      );
+      const metadata = await parseStream(object.Body as Readable, asset.mimeType, {
+        duration: true,
+        skipCovers: true,
+      });
       const duration = metadata.format.duration;
       const hasAudioTrack = metadata.format.trackInfo.some(
         (track) => track.type === 1 || Boolean(track.audio),
