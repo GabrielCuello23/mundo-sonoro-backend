@@ -4,6 +4,7 @@ export default () => ({
     port: Number(process.env.PORT ?? 3000),
     apiPrefix: process.env.API_PREFIX ?? 'api/v1',
     docsPath: process.env.DOCS_PATH ?? 'docs',
+    backofficeUrl: process.env.BACKOFFICE_URL ?? 'https://admin.mundosonoro.com',
     corsOrigins: (process.env.CORS_ORIGINS ?? 'http://localhost:3001')
       .split(',')
       .map((origin) => origin.trim())

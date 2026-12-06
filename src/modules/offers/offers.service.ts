@@ -1,7 +1,9 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { DiscountType, FileAssetStatus, OfferStatus, Prisma, UserRole } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { FilesService } from '../files/files.service';
+import { IdentityService } from '../identity/identity.service';
 import { CreateBundleDto } from './dto/create-bundle.dto';
 import { UpdateBundleDto } from './dto/update-bundle.dto';
 import { CreateCouponDto } from './dto/create-coupon.dto';
@@ -19,7 +21,7 @@ const offerInclude = {
 
 const negotiationInclude = {
   buyer: { select: { id: true, displayName: true, email: true, username: true } },
-  producer: { select: { id: true, displayName: true, username: true } },
+  producer: { select: { id: true, displayName: true, username: true, email: true } },
   beat: { select: { id: true, title: true, ownerId: true } },
   license: {
     select: {
@@ -51,6 +53,8 @@ export class OffersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly files: FilesService,
+    @Optional() private readonly identity?: IdentityService,
+    @Optional() private readonly config?: ConfigService,
   ) {}
 
   async createOffer(buyerId: string, dto: CreateOfferDto) {
@@ -71,7 +75,16 @@ export class OffersService {
           owner: { isActive: true, role: UserRole.PRODUCER },
         },
       },
-      include: { beat: { select: { id: true, title: true, ownerId: true } } },
+      include: {
+        beat: {
+          select: {
+            id: true,
+            title: true,
+            ownerId: true,
+            owner: { select: { displayName: true, email: true } },
+          },
+        },
+      },
     });
     if (!selection) throw new NotFoundException('El beat o la licencia no están disponibles.');
     if (selection.beat.ownerId === buyerId)
@@ -103,6 +116,14 @@ export class OffersService {
       'Recibiste una nueva oferta',
       `Alguien ofertó por "${selection.beat.title}".`,
       offer.id,
+    );
+    await this.sendOfferEmail(
+      selection.beat.owner?.email,
+      selection.beat.owner?.displayName,
+      selection.beat.title,
+      `Recibiste una nueva oferta para el beat "${selection.beat.title}".`,
+      offer.id,
+      'Recibiste una oferta nueva',
     );
     return this.serializeNegotiation(offer, buyerId);
   }
@@ -193,13 +214,26 @@ export class OffersService {
       `Hay una actualización en la oferta por "${offer.beat.title}".`,
       offer.id,
     );
+    const recipient = isProducer ? offer.buyer : offer.producer;
+    await this.sendOfferEmail(
+      recipient.email,
+      recipient.displayName,
+      offer.beat.title,
+      message,
+      offer.id,
+      `Respondieron a tu oferta por ${offer.beat.title}`,
+    );
     return this.serializeNegotiation(updated, userId);
   }
 
   async addOfferMessage(userId: string, id: string, dto: CreateOfferMessageDto) {
     const offer = await this.prisma.offer.findFirst({
       where: { id, OR: [{ buyerId: userId }, { producerId: userId }] },
-      include: { beat: { select: { title: true } } },
+      include: {
+        beat: { select: { title: true } },
+        buyer: { select: { displayName: true, email: true } },
+        producer: { select: { displayName: true, email: true } },
+      },
     });
     if (!offer) throw new NotFoundException('Oferta no encontrada.');
     if (offer.status !== OfferStatus.PENDING && offer.status !== OfferStatus.COUNTERED)
@@ -217,7 +251,38 @@ export class OffersService {
       `Hay un nuevo mensaje sobre "${offer.beat.title}".`,
       id,
     );
+    const recipient = offer.buyerId === userId ? offer.producer : offer.buyer;
+    await this.sendOfferEmail(
+      recipient.email,
+      recipient.displayName,
+      offer.beat.title,
+      dto.message.trim(),
+      id,
+      `Nuevo mensaje sobre ${offer.beat.title}`,
+    );
     return this.getNegotiation(userId, id);
+  }
+
+  private async sendOfferEmail(
+    email: string | undefined,
+    recipientName: string | undefined,
+    beatTitle: string,
+    message: string,
+    offerId: string,
+    subject: string,
+  ) {
+    if (!this.identity || !email || !recipientName) return;
+    const backofficeUrl =
+      this.config?.get<string>('app.backofficeUrl') ?? 'https://admin.mundosonoro.com';
+    const offerUrl = `${backofficeUrl.replace(/\/$/, '')}/offers?offerId=${encodeURIComponent(offerId)}`;
+    await this.identity.sendOfferNotificationEmail(
+      email,
+      recipientName,
+      beatTitle,
+      message,
+      offerUrl,
+      subject,
+    );
   }
 
   private async expireOffers() {

@@ -734,6 +734,44 @@ export class IdentityService {
     return 'resend';
   }
 
+  async sendOfferNotificationEmail(
+    email: string,
+    recipientName: string,
+    beatTitle: string,
+    message: string,
+    offerUrl: string,
+    subject: string,
+  ): Promise<void> {
+    const apiKey = this.config.get<string>('email.resendApiKey');
+    if (!apiKey) {
+      this.logger.warn('No se envió el email de oferta porque Resend no está configurado.');
+      return;
+    }
+    const safeName = this.escapeHtml(recipientName);
+    const safeTitle = this.escapeHtml(beatTitle);
+    const safeMessage = this.escapeHtml(message);
+    const safeUrl = this.escapeHtml(offerUrl);
+    try {
+      const response = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          from: this.config.getOrThrow<string>('email.from'),
+          to: [email],
+          subject,
+          text: `Hola ${recipientName},\n\n${message}\n\nBeat: ${beatTitle}\n\nVer la oferta: ${offerUrl}`,
+          html: `<div style="margin:0;background:#f4f7fb;padding:32px 16px;font-family:Arial,Helvetica,sans-serif;color:#172033"><div style="max-width:560px;margin:0 auto;overflow:hidden;border:1px solid #e2e8f0;border-radius:16px;background:#fff"><div style="padding:22px 28px;background:#0b0d0b;color:#fff;font-size:20px;font-weight:700">Mundo Sonoro</div><div style="padding:32px 28px"><p style="margin:0 0 8px;color:#64748b">Hola ${safeName},</p><h1 style="margin:0 0 16px;font-size:24px">${safeTitle}</h1><p style="margin:0 0 24px;line-height:1.6">${safeMessage}</p><a href="${safeUrl}" style="display:inline-block;border-radius:999px;background:#d8fa6d;padding:14px 24px;color:#0b0d0b;font-weight:700;text-decoration:none">Ver oferta</a></div></div></div>`,
+        }),
+      });
+      if (!response.ok) this.logger.warn(`Resend rechazó un email de oferta: ${response.status}`);
+    } catch (error) {
+      this.logger.error(
+        'No se pudo enviar un email de oferta.',
+        error instanceof Error ? error.stack : undefined,
+      );
+    }
+  }
+
   private async sendEmail(
     email: string,
     code: string,
