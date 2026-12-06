@@ -30,6 +30,10 @@ import { ListQueryDto } from '../../common/dto/list-query.dto';
 import { CreateBeatCommentDto } from './dto/create-beat-comment.dto';
 import { ToggleBeatCommentLikeDto } from './dto/toggle-beat-comment-like.dto';
 import { ListBeatCommentsDto } from './dto/list-beat-comments.dto';
+import {
+  ProducerEngagementQueryDto,
+  SetProducerEngagementDto,
+} from './dto/producer-engagement.dto';
 
 @Controller('beats')
 @Roles(UserRole.PRODUCER, UserRole.SUPERADMIN)
@@ -105,6 +109,37 @@ export class PublicProducerController {
   }
 
   @Public()
+  @Get('engagement')
+  getEngagements(@Req() request: AuthenticatedRequest, @Query() query: ProducerEngagementQueryDto) {
+    return this.catalog.getProducerEngagements(
+      query.handles?.split(',').filter(Boolean) ?? [],
+      query.visitorId,
+      request.user?.id,
+    );
+  }
+
+  @Public()
+  @Get(':handle/engagement')
+  getEngagement(
+    @Req() request: AuthenticatedRequest,
+    @Param('handle') handle: string,
+    @Query() query: ProducerEngagementQueryDto,
+  ) {
+    return this.catalog.getProducerEngagements([handle], query.visitorId, request.user?.id);
+  }
+
+  @Public()
+  @Patch(':handle/engagement')
+  setEngagement(
+    @Req() request: AuthenticatedRequest,
+    @Param('handle') handle: string,
+    @Body() dto: SetProducerEngagementDto,
+  ) {
+    const { visitorId, ...changes } = dto;
+    return this.catalog.setProducerEngagement(handle, visitorId, request.user?.id, changes);
+  }
+
+  @Public()
   @Get(':handle')
   getStore(@Param('handle') handle: string) {
     return this.catalog.getPublicProducer(handle);
@@ -132,6 +167,12 @@ export class PublicProducerController {
 @Controller('public/catalog')
 export class PublicCatalogController {
   constructor(private readonly catalog: CatalogService) {}
+
+  @Public()
+  @Get('liked-beats')
+  listLikedBeats(@Req() request: AuthenticatedRequest, @Query() query: ProducerEngagementQueryDto) {
+    return this.catalog.listLikedBeatIds(query.visitorId, request.user?.id);
+  }
 
   @Public()
   @Get('beats/:id')

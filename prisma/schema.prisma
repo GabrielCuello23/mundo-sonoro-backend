@@ -299,6 +299,8 @@ model User {
   favoritedBy                  ProducerFavorite[]           @relation("FavoritedProducer")
   followingProducers           ProducerFollow[]             @relation("ProducerFollows")
   producerFollowers            ProducerFollow[]             @relation("ProducerFollowers")
+  producerPreferences          ProducerEngagementPreference[] @relation("ProducerPreferenceOwner")
+  engagementPreferences        ProducerEngagementPreference[] @relation("ProducerPreferenceTarget")
   rewardAccount                RewardAccount?
   referredOrders               Order[]                      @relation("ReferralProducer")
   offersMade                   Offer[]                      @relation("BuyerOffers")
@@ -884,6 +886,26 @@ model ProducerFollow {
   @@index([producerId, createdAt])
   @@index([followerId, createdAt])
   @@map("producer_follows")
+}
+
+model ProducerEngagementPreference {
+  id                   String   @id @default(uuid()) @db.Uuid
+  producerId           String   @db.Uuid
+  userId               String?  @db.Uuid
+  visitorId            String?  @db.VarChar(80)
+  followed             Boolean  @default(false)
+  subscribed           Boolean  @default(false)
+  notificationsEnabled Boolean  @default(false)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  user                 User?    @relation("ProducerPreferenceOwner", fields: [userId], references: [id], onDelete: Cascade)
+  producer             User     @relation("ProducerPreferenceTarget", fields: [producerId], references: [id], onDelete: Cascade)
+
+  @@unique([producerId, userId])
+  @@unique([producerId, visitorId])
+  @@index([userId, updatedAt])
+  @@index([visitorId, updatedAt])
+  @@map("producer_engagement_preferences")
 }
 
 model Playlist {

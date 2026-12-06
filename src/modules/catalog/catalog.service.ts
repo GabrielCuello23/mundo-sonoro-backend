@@ -671,19 +671,27 @@ export class CatalogService {
     });
     if (!beat) throw new NotFoundException('Beat no encontrado.');
 
-    const existing = userId
+    const existingUserLike = userId
       ? await this.prisma.beatLike.findUnique({ where: { beatId_userId: { beatId, userId } } })
-      : visitorId
-        ? await this.prisma.beatLike.findUnique({
-            where: { beatId_visitorId: { beatId, visitorId } },
-          })
-        : null;
-    const liked = existing
-      ? (await this.prisma.beatLike.delete({ where: { id: existing.id } }), false)
-      : (await this.prisma.beatLike.create({
-          data: { beatId, visitorId: visitorId ?? null, userId: userId ?? null },
-        }),
-        true);
+      : null;
+    const existingVisitorLike = visitorId
+      ? await this.prisma.beatLike.findUnique({
+          where: { beatId_visitorId: { beatId, visitorId } },
+        })
+      : null;
+    const existing = existingUserLike ?? existingVisitorLike;
+    let liked: boolean;
+    if (existing) {
+      await this.prisma.beatLike.delete({ where: { id: existing.id } });
+      if (userId && visitorId)
+        await this.prisma.beatLike.deleteMany({ where: { beatId, visitorId } });
+      liked = false;
+    } else {
+      await this.prisma.beatLike.create({
+        data: { beatId, visitorId: userId ? null : (visitorId ?? null), userId: userId ?? null },
+      });
+      liked = true;
+    }
     if (liked) {
       await this.notifications.create({
         userId: beat.ownerId,
@@ -699,6 +707,10 @@ export class CatalogService {
 
   async listComments(beatId: string, visitorId?: string, userId?: string) {
     await this.assertPublicBeat(beatId);
+    const likeIdentityFilters = [
+      ...(userId ? [{ userId }] : []),
+      ...(visitorId ? [{ visitorId }] : []),
+    ];
     const rows = await this.prisma.beatComment.findMany({
       where: { beatId },
       orderBy: { createdAt: 'asc' },
@@ -711,7 +723,7 @@ export class CatalogService {
         createdAt: true,
         _count: { select: { likes: true } },
         likes: {
-          where: userId ? { userId } : visitorId ? { visitorId } : { id: { in: [] } },
+          where: likeIdentityFilters.length ? { OR: likeIdentityFilters } : { id: { in: [] } },
           select: { id: true },
         },
       },
@@ -814,19 +826,30 @@ export class CatalogService {
       select: { id: true },
     });
     if (!comment) throw new NotFoundException('Comentario no encontrado.');
-    const existing = userId
+    const existingUserLike = userId
       ? await this.prisma.beatCommentLike.findUnique({
           where: { commentId_userId: { commentId, userId } },
         })
-      : await this.prisma.beatCommentLike.findUnique({
+      : null;
+    const existingVisitorLike = visitorId
+      ? await this.prisma.beatCommentLike.findUnique({
           where: { commentId_visitorId: { commentId, visitorId: visitorId! } },
-        });
-    const liked = existing
-      ? (await this.prisma.beatCommentLike.delete({ where: { id: existing.id } }), false)
-      : (await this.prisma.beatCommentLike.create({
-          data: { commentId, userId: userId ?? null, visitorId: userId ? null : visitorId },
-        }),
-        true);
+        })
+      : null;
+    const existing = existingUserLike ?? existingVisitorLike;
+    let liked: boolean;
+    if (existing) {
+      await this.prisma.beatCommentLike.delete({ where: { id: existing.id } });
+      if (userId && visitorId) {
+        await this.prisma.beatCommentLike.deleteMany({ where: { commentId, visitorId } });
+      }
+      liked = false;
+    } else {
+      await this.prisma.beatCommentLike.create({
+        data: { commentId, userId: userId ?? null, visitorId: userId ? null : visitorId },
+      });
+      liked = true;
+    }
     const likeCount = await this.prisma.beatCommentLike.count({ where: { commentId } });
     return { commentId, liked, likeCount };
   }
@@ -883,6 +906,189 @@ export class CatalogService {
       followersCount,
       displayName: producer.displayName,
     };
+  }
+
+  async listLikedBeatIds(visitorId?: string, userId?: string) {
+    if (!visitorId && !userId) return [];
+    const likes = await this.prisma.beatLike.findMany({
+      where: {
+        OR: [...(userId ? [{ userId }] : []), ...(visitorId ? [{ visitorId }] : [])],
+      },
+      select: { beatId: true },
+    });
+    return [...new Set(likes.map((like) => like.beatId))];
+  }
+
+  async getProducerEngagements(handles: string[], visitorId?: string, userId?: string) {
+    const normalizedHandles = [
+      ...new Set(
+        handles
+          .map((handle) => this.identity.slugify(decodeURIComponent(handle.trim())))
+          .filter(Boolean),
+      ),
+    ];
+    if (normalizedHandles.length === 0) return {};
+
+    const candidates = await this.prisma.user.findMany({
+      where: {
+        isActive: true,
+        role: 'PRODUCER',
+        OR: [{ username: { in: normalizedHandles } }, { username: null }],
+      },
+      select: { id: true, username: true, displayName: true },
+    });
+    const producers = candidates.filter((producer) =>
+      normalizedHandles.includes(this.identity.slugify(producer.username ?? producer.displayName)),
+    );
+    if (producers.length === 0) return {};
+
+    const producerIds = producers.map((producer) => producer.id);
+    const [follows, favorites, preferences] = await Promise.all([
+      userId
+        ? this.prisma.producerFollow.findMany({
+            where: { followerId: userId, producerId: { in: producerIds } },
+            select: { producerId: true },
+          })
+        : Promise.resolve([]),
+      userId
+        ? this.prisma.producerFavorite.findMany({
+            where: { userId, producerId: { in: producerIds } },
+            select: { producerId: true },
+          })
+        : Promise.resolve([]),
+      this.prisma.producerEngagementPreference.findMany({
+        where: {
+          producerId: { in: producerIds },
+          OR: [...(userId ? [{ userId }] : []), ...(visitorId ? [{ visitorId }] : [])],
+        },
+      }),
+    ]);
+
+    return Object.fromEntries(
+      producers.map((producer) => {
+        const handle = producer.username ?? this.identity.slugify(producer.displayName);
+        const producerPreferences = preferences.filter(
+          (preference) => preference.producerId === producer.id,
+        );
+        const userPreferences = producerPreferences.find(
+          (preference) => preference.userId === userId,
+        );
+        const visitorPreferences = producerPreferences.find(
+          (preference) => preference.visitorId === visitorId,
+        );
+        return [
+          handle,
+          {
+            producerId: producer.id,
+            following:
+              follows.some((follow) => follow.producerId === producer.id) ||
+              Boolean(userPreferences?.followed ?? visitorPreferences?.followed),
+            favorited: favorites.some((favorite) => favorite.producerId === producer.id),
+            subscribed: Boolean(userPreferences?.subscribed ?? visitorPreferences?.subscribed),
+            notificationsEnabled: Boolean(
+              userPreferences?.notificationsEnabled ?? visitorPreferences?.notificationsEnabled,
+            ),
+          },
+        ];
+      }),
+    );
+  }
+
+  async setProducerEngagement(
+    handle: string,
+    visitorId: string | undefined,
+    userId: string | undefined,
+    changes: { following?: boolean; subscribed?: boolean; notificationsEnabled?: boolean },
+  ) {
+    if (!visitorId && !userId) throw new BadRequestException('Falta identificar al usuario.');
+    if (Object.keys(changes).length === 0) {
+      throw new BadRequestException('No hay preferencias para actualizar.');
+    }
+    const producer = await this.findPublicProducer(handle);
+
+    if (typeof changes.following === 'boolean') {
+      if (userId) {
+        if (producer.id === userId && changes.following) {
+          throw new BadRequestException('No podés seguirte a vos mismo.');
+        }
+        if (changes.following) {
+          await this.prisma.producerFollow.upsert({
+            where: { followerId_producerId: { followerId: userId, producerId: producer.id } },
+            create: { followerId: userId, producerId: producer.id },
+            update: {},
+          });
+        } else {
+          await this.prisma.producerFollow.deleteMany({
+            where: { followerId: userId, producerId: producer.id },
+          });
+        }
+        await this.prisma.producerEngagementPreference.updateMany({
+          where: { producerId: producer.id, userId },
+          data: { followed: changes.following },
+        });
+        if (visitorId) {
+          await this.prisma.producerEngagementPreference.updateMany({
+            where: { producerId: producer.id, visitorId },
+            data: { followed: changes.following },
+          });
+        }
+      } else {
+        await this.upsertProducerPreference(producer.id, visitorId, undefined, {
+          followed: changes.following,
+        });
+      }
+    }
+
+    const preferenceChanges = {
+      ...(typeof changes.subscribed === 'boolean' ? { subscribed: changes.subscribed } : {}),
+      ...(typeof changes.notificationsEnabled === 'boolean'
+        ? { notificationsEnabled: changes.notificationsEnabled }
+        : {}),
+    };
+    if (Object.keys(preferenceChanges).length > 0) {
+      await this.upsertProducerPreference(producer.id, visitorId, userId, preferenceChanges);
+    }
+
+    const statuses = await this.getProducerEngagements([handle], visitorId, userId);
+    return (
+      statuses[this.identity.slugify(handle)] ?? {
+        producerId: producer.id,
+        following: false,
+        favorited: false,
+        subscribed: false,
+        notificationsEnabled: false,
+      }
+    );
+  }
+
+  private async upsertProducerPreference(
+    producerId: string,
+    visitorId: string | undefined,
+    userId: string | undefined,
+    changes: { followed?: boolean; subscribed?: boolean; notificationsEnabled?: boolean },
+  ) {
+    const where = userId
+      ? { producerId_userId: { producerId, userId } }
+      : { producerId_visitorId: { producerId, visitorId: visitorId! } };
+    const visitorPreference =
+      userId && visitorId
+        ? await this.prisma.producerEngagementPreference.findUnique({
+            where: { producerId_visitorId: { producerId, visitorId } },
+          })
+        : null;
+    return this.prisma.producerEngagementPreference.upsert({
+      where,
+      create: {
+        producerId,
+        userId: userId ?? null,
+        visitorId: userId ? null : visitorId,
+        followed: visitorPreference?.followed ?? false,
+        subscribed: visitorPreference?.subscribed ?? false,
+        notificationsEnabled: visitorPreference?.notificationsEnabled ?? false,
+        ...changes,
+      },
+      update: changes,
+    });
   }
 
   private async findPublicProducer(handle: string): Promise<{ id: string; displayName: string }> {
