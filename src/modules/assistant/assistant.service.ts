@@ -251,7 +251,6 @@ export class AssistantService {
       .map((item) => `${item.rank}. ${item.storeName || item.displayName} (${item.sales})`);
     return {
       content: this.t(language, 'currentRankings', publishers.join('\n'), sellers.join('\n')),
-      action: { type: 'navigate', path: '/rankings' },
       metadata: {
         topPublishers: rankings.topPublishers.slice(0, 5),
         topSellers: rankings.topSellers.slice(0, 5),
@@ -389,6 +388,7 @@ export class AssistantService {
       return {
         content: this.t(language, 'moduleLink', this.moduleName(language, resource)),
         action: { type: 'navigate', path },
+        metadata: { autoNavigate: true },
       };
     }
     const modules: Array<{ resource: string; path: string; terms: string[] }> = [
@@ -569,6 +569,7 @@ export class AssistantService {
           this.moduleName(language, requestedModule.resource),
         ),
         action: { type: 'navigate', path: requestedModule.path },
+        metadata: { autoNavigate: true },
       };
     }
     if (this.hasAny(normalized, ['perfil', 'mi bio', 'mis gustos']))
