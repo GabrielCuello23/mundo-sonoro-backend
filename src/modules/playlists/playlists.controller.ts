@@ -20,6 +20,7 @@ import { CreatePlaylistDto } from './dto/create-playlist.dto';
 import { UpdatePlaylistDto } from './dto/update-playlist.dto';
 import { AddPlaylistItemDto } from './dto/add-playlist-item.dto';
 import { ReorderPlaylistDto } from './dto/reorder-playlist.dto';
+import { CopyPlaylistDto } from './dto/copy-playlist.dto';
 
 @Controller('playlists')
 export class PlaylistsController {
@@ -37,6 +38,15 @@ export class PlaylistsController {
   @Post()
   async create(@Req() request: Request, @Body() dto: CreatePlaylistDto) {
     return this.playlists.create(await this.userId(request), dto);
+  }
+
+  @Post('copy/:slug')
+  async copyPublic(
+    @Req() request: Request,
+    @Param('slug') slug: string,
+    @Body() dto: CopyPlaylistDto,
+  ) {
+    return this.playlists.copyPublic(await this.userId(request), slug, dto.name);
   }
 
   @Get('recommendations')
@@ -110,6 +120,12 @@ export class PlaylistsController {
 @Controller('public/playlists')
 export class PublicPlaylistsController {
   constructor(private readonly playlists: PlaylistsService) {}
+
+  @Public()
+  @Get('producer/:handle')
+  listByProducer(@Param('handle') handle: string) {
+    return this.playlists.listPublicByOwner(handle);
+  }
 
   @Public()
   @Get()

@@ -213,6 +213,69 @@ export class PlaylistsService {
     };
   }
 
+  async listPublicByOwner(handle: string) {
+    const normalizedHandle = decodeURIComponent(handle).trim().toLowerCase();
+    const playlists = await this.prisma.playlist.findMany({
+      where: {
+        isPublic: true,
+        owner: { isActive: true, role: 'PRODUCER', username: normalizedHandle },
+      },
+      orderBy: { updatedAt: 'desc' },
+      select: {
+        name: true,
+        description: true,
+        slug: true,
+        items: {
+          where: {
+            beat: {
+              status: 'PUBLISHED',
+              OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
+            },
+          },
+          select: { id: true },
+        },
+      },
+    });
+    return playlists.map(({ items, ...playlist }) => ({ ...playlist, itemCount: items.length }));
+  }
+
+  async copyPublic(ownerId: string, slug: string, name?: string) {
+    const source = await this.prisma.playlist.findFirst({
+      where: { slug, isPublic: true },
+      include: {
+        items: {
+          where: {
+            beat: {
+              status: 'PUBLISHED',
+              OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
+            },
+          },
+          orderBy: { sortOrder: 'asc' },
+          select: { beatId: true, sortOrder: true },
+        },
+      },
+    });
+    if (!source) throw new NotFoundException('Playlist no encontrada.');
+
+    const copyName = name?.trim() || `${source.name} (copia)`;
+    const playlist = await this.prisma.playlist.create({
+      data: {
+        ownerId,
+        name: copyName.slice(0, 120),
+        description: source.description,
+        isPublic: false,
+        slug: `${this.slugify(copyName)}-${randomBytes(4).toString('hex')}`,
+        items: {
+          create: source.items.map((item) => ({ beatId: item.beatId, sortOrder: item.sortOrder })),
+        },
+      },
+      include: {
+        items: { orderBy: { sortOrder: 'asc' }, include: { beat: { include: beatInclude } } },
+      },
+    });
+    return this.toPlaylistView(playlist);
+  }
+
   async listPublicIndex() {
     const playlists = await this.prisma.playlist.findMany({
       where: { isPublic: true },
