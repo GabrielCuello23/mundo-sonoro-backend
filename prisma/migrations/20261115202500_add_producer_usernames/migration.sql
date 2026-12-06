@@ -1,4 +1,2 @@
--- Add a stable public handle for producer storefront URLs.
-ALTER TABLE "users" ADD COLUMN "username" VARCHAR(80);
-
-CREATE UNIQUE INDEX "users_username_key" ON "users"("username");
+-- This migration was created before the users table existed. Its operations
+-- are applied by 20261116000002_repair_early_schema_migrations instead.
