@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { DiscountType, OfferStatus, Prisma, UserRole } from '@prisma/client';
+import { DiscountType, FileAssetStatus, OfferStatus, Prisma, UserRole } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { FilesService } from '../files/files.service';
 import { CreateBundleDto } from './dto/create-bundle.dto';
 import { UpdateBundleDto } from './dto/update-bundle.dto';
 import { CreateCouponDto } from './dto/create-coupon.dto';
@@ -38,14 +39,19 @@ const negotiationInclude = {
   },
   messages: {
     orderBy: { createdAt: 'asc' },
-    include: { sender: { select: { id: true, displayName: true, role: true } } },
+    include: {
+      sender: { select: { id: true, displayName: true, role: true, avatarAsset: true } },
+    },
   },
   order: { select: { id: true, status: true } },
 } satisfies Prisma.OfferInclude;
 
 @Injectable()
 export class OffersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly files: FilesService,
+  ) {}
 
   async createOffer(buyerId: string, dto: CreateOfferDto) {
     const now = new Date();
@@ -109,7 +115,7 @@ export class OffersService {
       orderBy: { updatedAt: 'desc' },
       include: negotiationInclude,
     });
-    return offers.map((offer) => this.serializeNegotiation(offer, userId));
+    return Promise.all(offers.map((offer) => this.serializeNegotiation(offer, userId)));
   }
 
   async getNegotiation(userId: string, id: string) {
@@ -235,11 +241,31 @@ export class OffersService {
     await this.prisma.notification.create({ data: { userId, type, title, message, entityId } });
   }
 
-  private serializeNegotiation(
+  private async serializeNegotiation(
     offer: Prisma.OfferGetPayload<{ include: typeof negotiationInclude }>,
     viewerId: string,
   ) {
     const snapshot = this.readLicenseSnapshot(offer.licenseSnapshot, offer.license);
+    const messages = await Promise.all(
+      offer.messages.map(async (item) => {
+        const avatar =
+          item.sender.avatarAsset?.status === FileAssetStatus.READY
+            ? await this.files.withUrl(item.sender.avatarAsset)
+            : null;
+        return {
+          id: item.id,
+          message: item.message,
+          proposedAmountCents: item.proposedAmountCents,
+          createdAt: item.createdAt.toISOString(),
+          sender: {
+            id: item.sender.id,
+            displayName: item.sender.displayName,
+            role: item.sender.role,
+            avatarUrl: avatar?.imageUrl ?? null,
+          },
+        };
+      }),
+    );
     return {
       id: offer.id,
       status: offer.status,
@@ -260,13 +286,7 @@ export class OffersService {
       beat: offer.beat,
       license: snapshot,
       order: offer.order,
-      messages: offer.messages.map((item) => ({
-        id: item.id,
-        message: item.message,
-        proposedAmountCents: item.proposedAmountCents,
-        createdAt: item.createdAt.toISOString(),
-        sender: item.sender,
-      })),
+      messages,
     };
   }
 
