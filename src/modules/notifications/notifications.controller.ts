@@ -5,10 +5,13 @@ import {
   ParseUUIDPipe,
   Patch,
   Req,
+  Res,
+  Sse,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
+import type { AuthenticatedRequest } from '../../common/guards/session.guard';
 import { IdentityService } from '../identity/identity.service';
 import { NotificationsService } from './notifications.service';
 
@@ -23,6 +26,16 @@ export class NotificationsController {
   @Get()
   async list(@Req() request: Request) {
     return this.notifications.list(await this.userId(request));
+  }
+
+  @Sse('stream')
+  stream(@Req() request: AuthenticatedRequest, @Res({ passthrough: true }) response: Response) {
+    const userId = request.user?.id;
+    if (!userId) throw new UnauthorizedException('Sesión requerida');
+
+    response.setHeader('Cache-Control', 'no-cache, no-transform');
+    response.setHeader('X-Accel-Buffering', 'no');
+    return this.notifications.stream(userId);
   }
 
   @Patch('read-all')

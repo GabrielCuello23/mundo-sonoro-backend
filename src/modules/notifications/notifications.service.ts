@@ -1,9 +1,38 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, MessageEvent, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { Observable, Subscriber, interval, map, merge } from 'rxjs';
 import { PrismaService } from '../../database/prisma.service';
 
 @Injectable()
 export class NotificationsService {
+  private readonly clients = new Map<string, Set<Subscriber<MessageEvent>>>();
+
   constructor(private readonly prisma: PrismaService) {}
+
+  async create(data: Prisma.NotificationUncheckedCreateInput) {
+    const notification = await this.prisma.notification.create({ data });
+    this.publish(notification.userId);
+    return notification;
+  }
+
+  stream(userId: string): Observable<MessageEvent> {
+    const notifications = new Observable<MessageEvent>((subscriber) => {
+      const clients = this.clients.get(userId) ?? new Set<Subscriber<MessageEvent>>();
+      clients.add(subscriber);
+      this.clients.set(userId, clients);
+      subscriber.next({ type: 'ready', data: {} });
+
+      return () => {
+        clients.delete(subscriber);
+        if (clients.size === 0) this.clients.delete(userId);
+      };
+    });
+
+    const heartbeat = interval(25_000).pipe(
+      map(() => ({ type: 'ping', data: {} }) satisfies MessageEvent),
+    );
+    return merge(notifications, heartbeat);
+  }
 
   async list(userId: string) {
     const [items, unreadCount] = await Promise.all([
@@ -46,5 +75,11 @@ export class NotificationsService {
       data: { readAt: new Date() },
     });
     return { ok: true };
+  }
+
+  private publish(userId: string) {
+    for (const client of this.clients.get(userId) ?? []) {
+      client.next({ type: 'notification', data: {} });
+    }
   }
 }

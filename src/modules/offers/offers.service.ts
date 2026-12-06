@@ -11,6 +11,7 @@ import { UpdateCouponDto } from './dto/update-coupon.dto';
 import { CreateOfferDto } from './dto/create-offer.dto';
 import { CreateOfferMessageDto } from './dto/create-offer-message.dto';
 import { OfferResponseAction, RespondOfferDto } from './dto/respond-offer.dto';
+import { NotificationsService } from '../notifications/notifications.service';
 
 const offerInclude = {
   items: {
@@ -53,6 +54,7 @@ export class OffersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly files: FilesService,
+    private readonly notifications: NotificationsService,
     @Optional() private readonly identity?: IdentityService,
     @Optional() private readonly config?: ConfigService,
   ) {}
@@ -303,7 +305,7 @@ export class OffersService {
     message: string,
     entityId: string,
   ) {
-    await this.prisma.notification.create({ data: { userId, type, title, message, entityId } });
+    await this.notifications.create({ userId, type, title, message, entityId });
   }
 
   private async serializeNegotiation(

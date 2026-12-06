@@ -12,9 +12,13 @@ function makeService() {
       update: jest.fn(),
     },
     offerMessage: { create: jest.fn() },
-    notification: { create: jest.fn() },
   };
-  return { service: new OffersService(prisma as never), prisma };
+  const notifications = { create: jest.fn().mockResolvedValue({ id: 'notification-1' }) };
+  return {
+    service: new OffersService(prisma as never, {} as never, notifications as never),
+    prisma,
+    notifications,
+  };
 }
 
 describe('OffersService negotiations', () => {
@@ -32,7 +36,7 @@ describe('OffersService negotiations', () => {
   });
 
   it('creates an offer with an initial message and notifies the producer', async () => {
-    const { service, prisma } = makeService();
+    const { service, prisma, notifications } = makeService();
     prisma.beatLicense.findFirst.mockResolvedValue({
       id: 'license-1',
       beat: { id: 'beat-1', title: 'Beat Uno', ownerId: 'producer-1' },
@@ -85,13 +89,11 @@ describe('OffersService negotiations', () => {
         }),
       }),
     );
-    expect(prisma.notification.create).toHaveBeenCalledWith(
+    expect(notifications.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({
-          userId: 'producer-1',
-          type: 'OFFER_RECEIVED',
-          entityId: 'offer-1',
-        }),
+        userId: 'producer-1',
+        type: 'OFFER_RECEIVED',
+        entityId: 'offer-1',
       }),
     );
     expect(result).toMatchObject({ id: 'offer-1', status: 'PENDING', amountCents: 1200 });

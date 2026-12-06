@@ -27,6 +27,7 @@ import { TrackBeatEventDto } from './dto/track-beat-event.dto';
 import { AttachBeatFileDto } from './dto/attach-beat-file.dto';
 import { ListPublicCatalogDto } from './dto/list-public-catalog.dto';
 import { CreateBeatCommentDto } from './dto/create-beat-comment.dto';
+import { NotificationsService } from '../notifications/notifications.service';
 
 type BeatWithAssets = Beat & {
   licenses: BeatLicense[];
@@ -113,6 +114,7 @@ export class CatalogService {
     private readonly config: ConfigService,
     private readonly identity: IdentityService,
     private readonly subscriptions: SubscriptionsService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async create(ownerId: string, dto: CreateBeatDto): Promise<BeatView> {
@@ -683,14 +685,12 @@ export class CatalogService {
         }),
         true);
     if (liked) {
-      await this.prisma.notification.create({
-        data: {
-          userId: beat.ownerId,
-          type: 'BEAT_LIKED',
-          title: 'Nuevo like en tu beat',
-          message: `A alguien le gustó "${beat.title}".`,
-          entityId: beat.id,
-        },
+      await this.notifications.create({
+        userId: beat.ownerId,
+        type: 'BEAT_LIKED',
+        title: 'Nuevo like en tu beat',
+        message: `A alguien le gustó "${beat.title}".`,
+        entityId: beat.id,
       });
     }
     const likeCount = await this.prisma.beatLike.count({ where: { beatId } });
@@ -935,14 +935,12 @@ export class CatalogService {
     });
 
     if (dto.type === 'FREE_DOWNLOAD') {
-      await this.prisma.notification.create({
-        data: {
-          userId: beat.ownerId,
-          type: 'FREE_DOWNLOAD',
-          title: 'Nueva descarga gratuita',
-          message: `Alguien descargó "${beat.title}".`,
-          entityId: beat.id,
-        },
+      await this.notifications.create({
+        userId: beat.ownerId,
+        type: 'FREE_DOWNLOAD',
+        title: 'Nueva descarga gratuita',
+        message: `Alguien descargó "${beat.title}".`,
+        entityId: beat.id,
       });
     }
     return { ok: true };
