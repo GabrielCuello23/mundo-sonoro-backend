@@ -12,6 +12,11 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { AdminListQueryDto, RewardTransactionsQueryDto } from './dto/admin-list-query.dto';
+import {
+  CreateAfterSalesCaseDto,
+  ListAfterSalesCasesDto,
+  UpdateAfterSalesCaseDto,
+} from './dto/after-sales.dto';
 
 @Injectable()
 export class AdminService {
@@ -102,7 +107,7 @@ export class AdminService {
     const [
       publishedBeats,
       pendingReviews,
-      publishedInRange,
+      publishedTrend,
       recentBeats,
       approvedRevenue,
       paidOrders,
@@ -113,10 +118,16 @@ export class AdminService {
     ] = await Promise.all([
       this.prisma.beat.count({ where: publicBeatFilter }),
       this.prisma.beat.count({ where: { status: BeatStatus.DRAFT } }),
-      this.prisma.beat.findMany({
-        where: { ...publicBeatFilter, createdAt: { gte: firstMonth } },
-        select: { createdAt: true },
-      }),
+      this.prisma.$queryRaw<Array<{ monthStart: Date; publishedBeats: number }>>(
+        Prisma.sql`
+          SELECT date_trunc('month', "createdAt") AS "monthStart", COUNT(*)::int AS "publishedBeats"
+          FROM "beats"
+          WHERE "status" = 'PUBLISHED'
+            AND ("scheduledAt" IS NULL OR "scheduledAt" <= ${now})
+            AND "createdAt" >= ${firstMonth}
+          GROUP BY date_trunc('month', "createdAt")
+        `,
+      ),
       this.prisma.beat.findMany({
         orderBy: { createdAt: 'desc' },
         take: 8,
@@ -165,6 +176,12 @@ export class AdminService {
     const currentRevenueValue = (currentRevenue._sum.amountCents ?? 0) / 100;
     const previousRevenueValue = (previousRevenue._sum.amountCents ?? 0) / 100;
     const rewardsTop = await this.getRewardsLeaderboard();
+    const publicationsByMonth = new Map(
+      publishedTrend.map((item) => [
+        item.monthStart.toISOString().slice(0, 7),
+        item.publishedBeats,
+      ]),
+    );
 
     return {
       stats: {
@@ -175,17 +192,12 @@ export class AdminService {
         publishedBeats,
         pendingReviews,
       },
-      publicationTrend: monthStarts.map((monthStart, index) => ({
+      publicationTrend: monthStarts.map((monthStart) => ({
         month: new Intl.DateTimeFormat('es-AR', { month: 'short' })
           .format(monthStart)
           .replace('.', '')
           .replace(/^./, (letter) => letter.toUpperCase()),
-        publishedBeats: publishedInRange.filter(
-          (beat) =>
-            beat.createdAt >= monthStart &&
-            beat.createdAt <
-              (monthStarts[index + 1] ?? new Date(now.getFullYear(), now.getMonth() + 1, 1)),
-        ).length,
+        publishedBeats: publicationsByMonth.get(monthStart.toISOString().slice(0, 7)) ?? 0,
       })),
       recentBeats: recentBeats.map((beat) => ({
         id: beat.id,
@@ -795,6 +807,103 @@ export class AdminService {
       })),
       pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
     };
+  }
+
+  async listAfterSalesCases(query: ListAfterSalesCasesDto) {
+    const { page = 1, pageSize = 10, type, status, q } = query;
+    const where: Prisma.AfterSalesCaseWhereInput = {
+      ...(type ? { type } : {}),
+      ...(status ? { status } : {}),
+      ...(q
+        ? {
+            OR: [
+              { subject: { contains: q, mode: 'insensitive' } },
+              { contactEmail: { contains: q, mode: 'insensitive' } },
+              { description: { contains: q, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
+    };
+    const [total, items, open, inReview, resolved] = await this.prisma.$transaction([
+      this.prisma.afterSalesCase.count({ where }),
+      this.prisma.afterSalesCase.findMany({
+        where,
+        orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+        include: {
+          order: { select: { id: true, status: true, totalCents: true, currency: true } },
+          payment: { select: { id: true, provider: true, providerPaymentId: true, status: true } },
+        },
+      }),
+      this.prisma.afterSalesCase.count({ where: { status: 'OPEN' } }),
+      this.prisma.afterSalesCase.count({ where: { status: 'IN_REVIEW' } }),
+      this.prisma.afterSalesCase.count({ where: { status: 'RESOLVED' } }),
+    ]);
+    return {
+      items,
+      pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
+      stats: { open, inReview, resolved },
+    };
+  }
+
+  async createAfterSalesCase(createdById: string, dto: CreateAfterSalesCaseDto) {
+    const [order, payment] = await Promise.all([
+      dto.orderId
+        ? this.prisma.order.findUnique({
+            where: { id: dto.orderId },
+            select: { id: true, buyerEmail: true, currency: true, totalCents: true },
+          })
+        : null,
+      dto.paymentId
+        ? this.prisma.payment.findUnique({
+            where: { id: dto.paymentId },
+            select: { id: true, orderId: true, amountCents: true },
+          })
+        : null,
+    ]);
+    if (dto.orderId && !order) throw new NotFoundException('Order not found');
+    if (dto.paymentId && !payment) throw new NotFoundException('Payment not found');
+    if (payment && dto.orderId && payment.orderId !== dto.orderId)
+      throw new BadRequestException('Payment does not belong to the selected order');
+    return this.prisma.afterSalesCase.create({
+      data: {
+        type: dto.type,
+        subject: dto.subject.trim(),
+        description: dto.description.trim(),
+        contactEmail: dto.contactEmail.trim().toLowerCase(),
+        orderId: order?.id,
+        paymentId: payment?.id,
+        amountCents: dto.amountCents ?? payment?.amountCents ?? order?.totalCents,
+        currency: dto.currency?.toUpperCase() ?? order?.currency,
+        createdById,
+      },
+      include: {
+        order: { select: { id: true, status: true, totalCents: true, currency: true } },
+        payment: { select: { id: true, provider: true, providerPaymentId: true, status: true } },
+      },
+    });
+  }
+
+  async updateAfterSalesCase(caseId: string, dto: UpdateAfterSalesCaseDto) {
+    const existing = await this.prisma.afterSalesCase.findUnique({
+      where: { id: caseId },
+      select: { id: true },
+    });
+    if (!existing) throw new NotFoundException('After-sales case not found');
+    return this.prisma.afterSalesCase.update({
+      where: { id: caseId },
+      data: {
+        ...(dto.status ? { status: dto.status } : {}),
+        ...(dto.internalNote !== undefined
+          ? { internalNote: dto.internalNote.trim() || null }
+          : {}),
+      },
+      include: {
+        order: { select: { id: true, status: true, totalCents: true, currency: true } },
+        payment: { select: { id: true, provider: true, providerPaymentId: true, status: true } },
+      },
+    });
   }
 
   private percentageChange(current: number, previous: number): number | null {

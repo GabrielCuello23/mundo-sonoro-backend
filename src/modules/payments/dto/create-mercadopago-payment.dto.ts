@@ -4,6 +4,7 @@ import {
   IsEmail,
   IsInt,
   IsOptional,
+  IsIn,
   IsString,
   IsUUID,
   Max,
@@ -22,6 +23,10 @@ export class CartPaymentItemDto {
 }
 
 export class CreateMercadoPagoPaymentDto {
+  @IsOptional()
+  @IsIn(['es', 'en', 'pt', 'it', 'de', 'fr'])
+  language?: string;
+
   @IsOptional()
   @IsUUID()
   digitalProductId?: string;

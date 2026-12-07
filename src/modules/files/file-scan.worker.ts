@@ -33,46 +33,69 @@ async function scanAsset(job: Job<FileScanJob>): Promise<void> {
   const asset = await prisma.fileAsset.findUnique({ where: { id: job.data.assetId } });
   if (!asset || asset.status !== FileAssetStatus.SCANNING) return;
 
-  const object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: asset.objectKey }));
-  if (!object.Body) throw new Error('El archivo no tiene contenido para analizar.');
+  const startedAt = Date.now();
+  let antivirusDurationMs: number | undefined;
+  let outcome: 'clean' | 'infected' | 'error' = 'error';
+  try {
+    const object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: asset.objectKey }));
+    if (!object.Body) throw new Error('El archivo no tiene contenido para analizar.');
 
-  const result = await scanStream(object.Body as AsyncIterable<Uint8Array>);
-  if (!result.clean) {
+    const scanStartedAt = Date.now();
+    const result = await scanStream(object.Body as AsyncIterable<Uint8Array>);
+    antivirusDurationMs = Date.now() - scanStartedAt;
+    if (!result.clean) {
+      outcome = 'infected';
+      await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: asset.objectKey }));
+      await prisma.fileAsset.update({
+        where: { id: asset.id },
+        data: {
+          status: FileAssetStatus.INFECTED,
+          scanEngine: 'clamav',
+          scanResult: result.signature?.slice(0, 255) ?? 'MALWARE_FOUND',
+          scanError: null,
+          scannedAt: new Date(),
+        },
+      });
+      return;
+    }
+
+    const cleanKey = asset.objectKey.replace(/^quarantine\//, '');
+    await s3.send(
+      new CopyObjectCommand({
+        Bucket: bucket,
+        CopySource: `${bucket}/${asset.objectKey.split('/').map(encodeURIComponent).join('/')}`,
+        Key: cleanKey,
+        MetadataDirective: 'COPY',
+      }),
+    );
     await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: asset.objectKey }));
     await prisma.fileAsset.update({
       where: { id: asset.id },
       data: {
-        status: FileAssetStatus.INFECTED,
+        objectKey: cleanKey,
+        status: FileAssetStatus.READY,
         scanEngine: 'clamav',
-        scanResult: result.signature?.slice(0, 255) ?? 'MALWARE_FOUND',
+        scanResult: 'CLEAN',
         scanError: null,
         scannedAt: new Date(),
       },
     });
-    return;
+    outcome = 'clean';
+  } finally {
+    console.info(
+      JSON.stringify({
+        event: 'file_scan_completed',
+        assetId: asset.id,
+        kind: asset.kind,
+        sizeBytes: asset.sizeBytes,
+        status: outcome,
+        antivirusDurationMs,
+        processingDurationMs: Date.now() - startedAt,
+        queueWaitMs: Math.max(0, startedAt - job.timestamp),
+        attempt: job.attemptsMade + 1,
+      }),
+    );
   }
-
-  const cleanKey = asset.objectKey.replace(/^quarantine\//, '');
-  await s3.send(
-    new CopyObjectCommand({
-      Bucket: bucket,
-      CopySource: `${bucket}/${asset.objectKey.split('/').map(encodeURIComponent).join('/')}`,
-      Key: cleanKey,
-      MetadataDirective: 'COPY',
-    }),
-  );
-  await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: asset.objectKey }));
-  await prisma.fileAsset.update({
-    where: { id: asset.id },
-    data: {
-      objectKey: cleanKey,
-      status: FileAssetStatus.READY,
-      scanEngine: 'clamav',
-      scanResult: 'CLEAN',
-      scanError: null,
-      scannedAt: new Date(),
-    },
-  });
 }
 
 async function scanStream(

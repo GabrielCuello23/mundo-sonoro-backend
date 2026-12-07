@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
   ServiceUnavailableException,
   UnauthorizedException,
@@ -79,6 +80,8 @@ type PurchaseLine = {
 
 @Injectable()
 export class PaymentsService {
+  private readonly logger = new Logger(PaymentsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
@@ -450,9 +453,37 @@ export class PaymentsService {
     const marketplaceFeeCents = Math.round((totalCents * feePercent) / 100);
 
     const externalReference = `order_${randomUUID()}`;
-    const purchaseAccessToken = buyerId ? null : randomBytes(32).toString('base64url');
+    const orderId = randomUUID();
+    const purchaseAccessToken = buyerId ? null : this.guestPurchaseAccessToken(orderId);
+    const deliveryBeats = await this.prisma.beat.findMany({
+      where: { id: { in: [...new Set(lines.map((line) => line.beatId))] } },
+      include: {
+        audioAsset: true,
+        files: {
+          orderBy: [{ role: 'asc' }, { sortOrder: 'asc' }],
+          include: { asset: true },
+        },
+      },
+    });
+    const deliveryFilesByBeat = new Map(
+      deliveryBeats.map((beat) => {
+        const master = beat.files.find((file) => file.role === 'MASTER');
+        return [
+          beat.id,
+          [
+            master
+              ? { asset: master.asset, role: master.role, label: master.label }
+              : { asset: beat.audioAsset, role: 'MASTER' as const, label: 'Master' },
+            ...beat.files
+              .filter((file) => file.role !== 'MASTER')
+              .map((file) => ({ asset: file.asset, role: file.role, label: file.label })),
+          ],
+        ];
+      }),
+    );
     const order = await this.prisma.order.create({
       data: {
+        id: orderId,
         buyerId: buyerId ?? undefined,
         buyerEmail: dto.buyerEmail.trim().toLowerCase(),
         currency: this.config.get<string>('mercadopago.currencyId') ?? 'ARS',
@@ -469,6 +500,7 @@ export class PaymentsService {
         guestAccessTokenHash: purchaseAccessToken
           ? this.hashPurchaseAccessToken(purchaseAccessToken)
           : undefined,
+        receiptLanguage: dto.language ?? 'es',
         items: {
           create: lines.map((line, index) => {
             const acceptedAt = new Date();
@@ -508,6 +540,16 @@ export class PaymentsService {
                   content,
                   contentHash: this.contractHash(content),
                 },
+              },
+              deliveryFiles: {
+                create: (deliveryFilesByBeat.get(line.beatId) ?? [])
+                  .filter((file) => file.role !== 'STEMS' || line.includesStems)
+                  .map((file) => ({
+                    assetId: file.asset.id,
+                    role: file.role,
+                    label: file.label,
+                    originalName: file.asset.originalName,
+                  })),
               },
             };
           }),
@@ -575,6 +617,7 @@ export class PaymentsService {
         await this.activateContracts(order.id);
         await this.lockExclusivePurchases(order.id);
         await this.rewards.awardReferralForPaidOrder(order.id);
+        await this.sendOrderReceipt(order.id, purchaseAccessToken ?? undefined);
       }
       return {
         orderId: order.id,
@@ -1400,6 +1443,10 @@ export class PaymentsService {
       await this.activateContracts(order.id);
       await this.lockExclusivePurchases(order.id);
       if (!wasAlreadyPaid) await this.rewards.awardReferralForPaidOrder(order.id);
+      await this.sendOrderReceipt(
+        order.id,
+        order.buyerId ? undefined : this.guestPurchaseAccessToken(order.id),
+      );
     }
     if (paymentStatus === PaymentStatus.REFUNDED || paymentStatus === PaymentStatus.CHARGED_BACK)
       await this.rewards.reverseReferralForRefundedOrder(order.id);
@@ -1712,6 +1759,132 @@ export class PaymentsService {
 
   private hashPurchaseAccessToken(value: string): string {
     return createHash('sha256').update(value).digest('hex');
+  }
+
+  private guestPurchaseAccessToken(orderId: string): string {
+    const secret = this.config.getOrThrow<string>('auth.jwtSecret');
+    return createHmac('sha256', secret).update(`guest-purchase:${orderId}`).digest('base64url');
+  }
+
+  private async sendOrderReceipt(orderId: string, accessToken?: string): Promise<void> {
+    const apiKey = this.config.get<string>('email.resendApiKey');
+    if (!apiKey) return;
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      select: {
+        id: true,
+        buyerEmail: true,
+        currency: true,
+        totalCents: true,
+        status: true,
+        receiptEmailSentAt: true,
+        receiptLanguage: true,
+        items: {
+          select: { title: true, licenseName: true, contract: { select: { status: true } } },
+        },
+      },
+    });
+    if (!order || order.status !== OrderStatus.PAID || order.receiptEmailSentAt) return;
+
+    try {
+      const siteUrl = this.config.get<string>('auth.successRedirect') ?? 'http://localhost:3000/';
+      const purchaseUrl = new URL(`/purchase/${order.id}`, siteUrl);
+      if (accessToken) purchaseUrl.searchParams.set('token', accessToken);
+      const copy: Record<
+        string,
+        {
+          subject: string;
+          heading: string;
+          intro: string;
+          portal: string;
+          help: string;
+          locale: string;
+        }
+      > = {
+        es: {
+          subject: 'Tu compra en Mundo Sonoro está lista',
+          heading: 'Tu compra está lista',
+          intro: 'Recibimos tu pago de',
+          portal: 'Ver mi compra',
+          help: 'Si falta algún archivo, respondé este correo para que podamos ayudarte.',
+          locale: 'es-AR',
+        },
+        en: {
+          subject: 'Your Mundo Sonoro purchase is ready',
+          heading: 'Your purchase is ready',
+          intro: 'We received your payment of',
+          portal: 'View my purchase',
+          help: 'If any file is missing, reply to this email and we will help.',
+          locale: 'en-US',
+        },
+        pt: {
+          subject: 'Sua compra no Mundo Sonoro está pronta',
+          heading: 'Sua compra está pronta',
+          intro: 'Recebemos seu pagamento de',
+          portal: 'Ver minha compra',
+          help: 'Se algum arquivo estiver faltando, responda a este e-mail para receber ajuda.',
+          locale: 'pt-BR',
+        },
+        it: {
+          subject: 'Il tuo acquisto su Mundo Sonoro è pronto',
+          heading: 'Il tuo acquisto è pronto',
+          intro: 'Abbiamo ricevuto il pagamento di',
+          portal: 'Vedi il mio acquisto',
+          help: 'Se manca qualche file, rispondi a questa e-mail e ti aiuteremo.',
+          locale: 'it-IT',
+        },
+        de: {
+          subject: 'Dein Einkauf bei Mundo Sonoro ist bereit',
+          heading: 'Dein Einkauf ist bereit',
+          intro: 'Wir haben deine Zahlung über',
+          portal: 'Meinen Einkauf ansehen',
+          help: 'Falls eine Datei fehlt, antworte auf diese E-Mail und wir helfen dir.',
+          locale: 'de-DE',
+        },
+        fr: {
+          subject: 'Votre achat Mundo Sonoro est prêt',
+          heading: 'Votre achat est prêt',
+          intro: 'Nous avons reçu votre paiement de',
+          portal: 'Voir mon achat',
+          help: 'S’il manque un fichier, répondez à cet e-mail et nous vous aiderons.',
+          locale: 'fr-FR',
+        },
+      };
+      const localized = copy[order.receiptLanguage] ?? copy.es;
+      const escapeHtml = (value: string) =>
+        value.replace(
+          /[&<>"']/g,
+          (character) =>
+            ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!,
+        );
+      const itemList = order.items
+        .map((item) => `<li>${escapeHtml(item.title)} · ${escapeHtml(item.licenseName)}</li>`)
+        .join('');
+      const amount = new Intl.NumberFormat(localized.locale, {
+        style: 'currency',
+        currency: order.currency,
+      }).format(order.totalCents / 100);
+      const response = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          from: this.config.getOrThrow<string>('email.from'),
+          to: [order.buyerEmail],
+          subject: localized.subject,
+          text: `${localized.intro} ${amount}. ${localized.portal}: ${purchaseUrl.toString()}`,
+          html: `<div style="font-family:Arial,sans-serif;color:#171b11;max-width:600px;margin:0 auto;padding:32px"><h1>${localized.heading}</h1><p>${localized.intro} <strong>${amount}</strong>.</p><ul>${itemList}</ul><p><a href="${escapeHtml(purchaseUrl.toString())}" style="display:inline-block;background:#d8fa6d;color:#0b0d0b;padding:14px 22px;border-radius:999px;text-decoration:none;font-weight:bold">${localized.portal}</a></p><p style="font-size:12px;color:#626a57">Orden ${order.id}. ${localized.help}</p></div>`,
+        }),
+      });
+      if (!response.ok) throw new Error(`Resend respondió ${response.status}`);
+      await this.prisma.order.update({
+        where: { id: order.id },
+        data: { receiptEmailSentAt: new Date() },
+      });
+    } catch (error) {
+      this.logger.warn(
+        `No se pudo enviar el recibo de la orden ${order.id}: ${error instanceof Error ? error.message : 'error desconocido'}`,
+      );
+    }
   }
 
   private normalizeIdempotencyKey(value?: string): string | undefined {

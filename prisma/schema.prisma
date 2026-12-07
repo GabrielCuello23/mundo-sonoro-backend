@@ -91,6 +91,21 @@ enum PaymentStatus {
   CHARGED_BACK
 }
 
+enum AfterSalesCaseType {
+  REFUND
+  CHARGEBACK
+  DISPUTE
+  RIGHTS_CLAIM
+}
+
+enum AfterSalesCaseStatus {
+  OPEN
+  IN_REVIEW
+  WAITING_ON_CUSTOMER
+  RESOLVED
+  REJECTED
+}
+
 enum PaymentProvider {
   MERCADO_PAGO
 }
@@ -253,40 +268,40 @@ enum MembershipContentType {
 }
 
 model User {
-  id                           String                       @id @default(uuid()) @db.Uuid
-  email                        String                       @unique @db.VarChar(320)
-  username                     String?                      @unique @db.VarChar(80)
-  referralCode                 String?                      @unique @db.VarChar(32)
-  displayName                  String                       @db.VarChar(120)
-  storeName                    String?                      @db.VarChar(120)
-  bio                          String?                      @db.VarChar(500)
+  id                           String                         @id @default(uuid()) @db.Uuid
+  email                        String                         @unique @db.VarChar(320)
+  username                     String?                        @unique @db.VarChar(80)
+  referralCode                 String?                        @unique @db.VarChar(32)
+  displayName                  String                         @db.VarChar(120)
+  storeName                    String?                        @db.VarChar(120)
+  bio                          String?                        @db.VarChar(500)
   socialLinks                  Json?
-  publicContactEmail           String?                      @db.VarChar(320)
-  paypalEmail                  String?                      @db.VarChar(320)
-  avatarAssetId                String?                      @unique @db.Uuid
-  role                         UserRole                     @default(BUYER)
-  musicPreferences             String[]                     @default([])
-  surpriseMe                   Boolean                      @default(false)
-  isActive                     Boolean                      @default(true)
+  publicContactEmail           String?                        @db.VarChar(320)
+  paypalEmail                  String?                        @db.VarChar(320)
+  avatarAssetId                String?                        @unique @db.Uuid
+  role                         UserRole                       @default(BUYER)
+  musicPreferences             String[]                       @default([])
+  surpriseMe                   Boolean                        @default(false)
+  isActive                     Boolean                        @default(true)
   emailVerifiedAt              DateTime?
-  createdAt                    DateTime                     @default(now())
-  updatedAt                    DateTime                     @updatedAt
+  createdAt                    DateTime                       @default(now())
+  updatedAt                    DateTime                       @updatedAt
   memberships                  Membership[]
   digitalProducts              DigitalProduct[]
-  digitalProductCollaborations DigitalProductCollaborator[] @relation("DigitalProductCollaboratorUser")
+  digitalProductCollaborations DigitalProductCollaborator[]   @relation("DigitalProductCollaboratorUser")
   serviceOfferings             ServiceOffering[]
-  digitalPurchases             DigitalProductPurchase[]     @relation("BuyerDigitalPurchases")
-  buyerServiceOrders           ServiceOrder[]               @relation("BuyerServiceOrders")
-  producerServiceOrders        ServiceOrder[]               @relation("ProducerServiceOrders")
+  digitalPurchases             DigitalProductPurchase[]       @relation("BuyerDigitalPurchases")
+  buyerServiceOrders           ServiceOrder[]                 @relation("BuyerServiceOrders")
+  producerServiceOrders        ServiceOrder[]                 @relation("ProducerServiceOrders")
   auditLogs                    AuditLog[]
   identities                   AuthIdentity[]
   fileAssets                   FileAsset[]
-  avatarAsset                  FileAsset?                   @relation("UserAvatar", fields: [avatarAssetId], references: [id], onDelete: SetNull)
+  avatarAsset                  FileAsset?                     @relation("UserAvatar", fields: [avatarAssetId], references: [id], onDelete: SetNull)
   emailVerificationCodes       EmailVerificationCode[]
   beats                        Beat[]
   licensePresets               LicensePreset[]
-  producerOrderItems           OrderItem[]                  @relation("ProducerOrderItems")
-  buyerOrders                  Order[]                      @relation("BuyerOrders")
+  producerOrderItems           OrderItem[]                    @relation("ProducerOrderItems")
+  buyerOrders                  Order[]                        @relation("BuyerOrders")
   sessions                     AuthSession[]
   idempotencyRecords           AuthIdempotency[]
   mercadopagoConnection        MercadoPagoConnection?
@@ -303,21 +318,21 @@ model User {
   beatComments                 BeatComment[]
   beatCommentLikes             BeatCommentLike[]
   favoriteProducers            ProducerFavorite[]
-  favoritedBy                  ProducerFavorite[]           @relation("FavoritedProducer")
-  followingProducers           ProducerFollow[]             @relation("ProducerFollows")
-  producerFollowers            ProducerFollow[]             @relation("ProducerFollowers")
+  favoritedBy                  ProducerFavorite[]             @relation("FavoritedProducer")
+  followingProducers           ProducerFollow[]               @relation("ProducerFollows")
+  producerFollowers            ProducerFollow[]               @relation("ProducerFollowers")
   producerPreferences          ProducerEngagementPreference[] @relation("ProducerPreferenceOwner")
   engagementPreferences        ProducerEngagementPreference[] @relation("ProducerPreferenceTarget")
   rewardAccount                RewardAccount?
-  referredOrders               Order[]                      @relation("ReferralProducer")
-  offersMade                   Offer[]                      @relation("BuyerOffers")
-  offersReceived               Offer[]                      @relation("ProducerOffers")
+  referredOrders               Order[]                        @relation("ReferralProducer")
+  offersMade                   Offer[]                        @relation("BuyerOffers")
+  offersReceived               Offer[]                        @relation("ProducerOffers")
   offerMessages                OfferMessage[]
-  membershipPlans              MembershipPlan[]             @relation("MembershipPlanProducer")
-  membershipContents           MembershipContent[]          @relation("MembershipContentProducer")
-  membershipSubscriptions      MembershipSubscription[]     @relation("MembershipSubscriber")
+  membershipPlans              MembershipPlan[]               @relation("MembershipPlanProducer")
+  membershipContents           MembershipContent[]            @relation("MembershipContentProducer")
+  membershipSubscriptions      MembershipSubscription[]       @relation("MembershipSubscriber")
   assistantConversations       AssistantConversation[]
-  supportTickets               SupportTicket[]              @relation("SupportTicketReporter")
+  supportTickets               SupportTicket[]                @relation("SupportTicketReporter")
   legalConsents                LegalConsent[]
 
   @@index([role])
@@ -489,6 +504,7 @@ model FileAsset {
   audioBeat                  Beat?                   @relation("BeatAudio")
   coverBeat                  Beat?                   @relation("BeatCover")
   beatFiles                  BeatFile[]
+  orderItemFiles             OrderItemFile[]
   digitalProductCovers       DigitalProduct[]        @relation("DigitalProductCover")
   digitalProductPreviews     DigitalProduct[]        @relation("DigitalProductPreview")
   digitalProductPreviewItems DigitalProductPreview[]
@@ -1134,11 +1150,14 @@ model Order {
   externalReference    String              @unique @db.VarChar(120)
   idempotencyKey       String?             @unique @db.VarChar(128)
   guestAccessTokenHash String?             @unique @db.VarChar(64)
+  receiptEmailSentAt   DateTime?
+  receiptLanguage      String              @default("es") @db.VarChar(2)
   createdAt            DateTime            @default(now())
   updatedAt            DateTime            @updatedAt
   buyer                User?               @relation("BuyerOrders", fields: [buyerId], references: [id], onDelete: SetNull)
   items                OrderItem[]
   payments             Payment[]
+  afterSalesCases      AfterSalesCase[]
   coupon               Coupon?             @relation(fields: [couponId], references: [id], onDelete: SetNull)
   bundle               ProducerBundle?     @relation(fields: [bundleId], references: [id], onDelete: SetNull)
   referralProducer     User?               @relation("ReferralProducer", fields: [referralProducerId], references: [id], onDelete: SetNull)
@@ -1152,6 +1171,30 @@ model Order {
   @@index([bundleId])
   @@index([referralProducerId, createdAt])
   @@map("orders")
+}
+
+model AfterSalesCase {
+  id           String               @id @default(uuid()) @db.Uuid
+  type         AfterSalesCaseType
+  status       AfterSalesCaseStatus @default(OPEN)
+  subject      String               @db.VarChar(180)
+  description  String               @db.Text
+  contactEmail String               @db.VarChar(320)
+  amountCents  Int?
+  currency     String?              @db.VarChar(3)
+  internalNote String?              @db.Text
+  orderId      String?              @db.Uuid
+  paymentId    String?              @db.Uuid
+  createdById  String               @db.Uuid
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+  order        Order?               @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  payment      Payment?             @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+
+  @@index([status, updatedAt])
+  @@index([type, updatedAt])
+  @@index([contactEmail, createdAt])
+  @@map("after_sales_cases")
 }
 
 model Offer {
@@ -1291,10 +1334,28 @@ model OrderItem {
   license                 BeatLicense       @relation(fields: [licenseId], references: [id], onDelete: Restrict)
   producer                User              @relation("ProducerOrderItems", fields: [producerId], references: [id], onDelete: Restrict)
   contract                PurchaseContract?
+  deliveryFiles           OrderItemFile[]
 
   @@index([orderId])
   @@index([producerId, createdAt])
   @@map("order_items")
+}
+
+model OrderItemFile {
+  id           String       @id @default(uuid()) @db.Uuid
+  orderItemId  String       @db.Uuid
+  assetId      String       @db.Uuid
+  role         BeatFileRole
+  label        String?      @db.VarChar(120)
+  originalName String       @db.VarChar(255)
+  createdAt    DateTime     @default(now())
+  orderItem    OrderItem    @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  asset        FileAsset    @relation(fields: [assetId], references: [id], onDelete: Restrict)
+
+  @@unique([orderItemId, assetId])
+  @@index([assetId])
+  @@index([orderItemId, role])
+  @@map("order_item_files")
 }
 
 model PurchaseContract {
@@ -1317,18 +1378,19 @@ model PurchaseContract {
 }
 
 model Payment {
-  id                  String          @id @default(uuid()) @db.Uuid
-  orderId             String          @db.Uuid
+  id                  String           @id @default(uuid()) @db.Uuid
+  orderId             String           @db.Uuid
   provider            PaymentProvider
-  providerPaymentId   String?         @unique @db.VarChar(120)
-  status              PaymentStatus   @default(PENDING)
-  statusDetail        String?         @db.VarChar(120)
+  providerPaymentId   String?          @unique @db.VarChar(120)
+  status              PaymentStatus    @default(PENDING)
+  statusDetail        String?          @db.VarChar(120)
   amountCents         Int
-  marketplaceFeeCents Int             @default(0)
+  marketplaceFeeCents Int              @default(0)
   raw                 Json?
-  createdAt           DateTime        @default(now())
-  updatedAt           DateTime        @updatedAt
-  order               Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+  order               Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  afterSalesCases     AfterSalesCase[]
 
   @@index([orderId, createdAt])
   @@index([provider, status])
@@ -1393,15 +1455,15 @@ model ProducerSubscription {
 }
 
 model ProducerSubscriptionPayment {
-  id                String                           @id @default(uuid()) @db.Uuid
-  userId            String                           @db.Uuid
-  providerPaymentId String                           @unique @db.VarChar(120)
+  id                String                          @id @default(uuid()) @db.Uuid
+  userId            String                          @db.Uuid
+  providerPaymentId String                          @unique @db.VarChar(120)
   plan              ProducerPlan
   amountCents       Int
-  currency          String                           @default("ARS") @db.VarChar(3)
+  currency          String                          @default("ARS") @db.VarChar(3)
   kind              ProducerSubscriptionPaymentKind
-  createdAt         DateTime                         @default(now())
-  user              User                             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt         DateTime                        @default(now())
+  user              User                            @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([createdAt, kind])
   @@index([userId, createdAt])
@@ -1409,15 +1471,15 @@ model ProducerSubscriptionPayment {
 }
 
 model ProducerSubscriptionTicket {
-  id                    String       @id @default(uuid()) @db.Uuid
-  code                  String       @unique @db.VarChar(9)
-  plan                  ProducerPlan @default(MONTHLY)
-  accessDurationMonths  Int          @default(1)
-  usedAt                DateTime?
-  usedById              String?      @db.Uuid
-  createdAt             DateTime     @default(now())
-  updatedAt             DateTime     @updatedAt
-  usedBy                User?        @relation(fields: [usedById], references: [id], onDelete: SetNull)
+  id                   String       @id @default(uuid()) @db.Uuid
+  code                 String       @unique @db.VarChar(9)
+  plan                 ProducerPlan @default(MONTHLY)
+  accessDurationMonths Int          @default(1)
+  usedAt               DateTime?
+  usedById             String?      @db.Uuid
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
+  usedBy               User?        @relation(fields: [usedById], references: [id], onDelete: SetNull)
 
   @@index([usedAt])
   @@index([usedById])

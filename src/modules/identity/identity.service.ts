@@ -27,6 +27,7 @@ import { RegisterDto } from './dto/register.dto';
 import { EmailVerificationDto } from './dto/email-verification.dto';
 import { createLoginCodeEmail } from './email-templates/login-code-email';
 import { createEmailVerificationEmail } from './email-templates/email-verification-email';
+import { createFreeAccessGrantedEmail } from './email-templates/free-access-granted-email';
 import { FilesService } from '../files/files.service';
 import { createReferralCode } from '../rewards/reward-code';
 import { addCalendarMonths } from '../subscriptions/subscription-ticket.utils';
@@ -736,6 +737,24 @@ export class IdentityService {
       return 'development';
     }
     return 'resend';
+  }
+
+  async sendFreeAccessGrantedEmail(
+    email: string,
+    recipientName: string,
+    months: number,
+    freeAccessEndsAt: Date,
+  ): Promise<void> {
+    try {
+      await this.sendEmail(email, '', () =>
+        createFreeAccessGrantedEmail(recipientName, months, freeAccessEndsAt),
+      );
+    } catch (error) {
+      this.logger.error(
+        'No se pudo enviar el email de acceso gratis al productor.',
+        error instanceof Error ? error.stack : undefined,
+      );
+    }
   }
 
   async sendOfferNotificationEmail(

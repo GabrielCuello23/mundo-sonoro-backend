@@ -16,6 +16,7 @@ const purchaseInclude = {
       licenseName: true,
       priceCents: true,
       createdAt: true,
+      deliveryFiles: { select: { assetId: true, originalName: true, label: true } },
       contract: {
         select: {
           id: true,
@@ -105,7 +106,7 @@ export class PurchasesService {
     return this.getPurchase(id, userId);
   }
 
-  async listDownloads(id: string, userId?: string, accessToken?: string) {
+  async listDownloads(id: string, userId?: string, accessToken?: string, ipAddress?: string) {
     const purchaseAccess = await this.getPurchase(id, userId, accessToken);
     if (purchaseAccess.status !== OrderStatus.PAID) {
       throw new BadRequestException('La descarga solo está disponible para compras pagadas.');
@@ -117,6 +118,10 @@ export class PurchasesService {
         items: {
           orderBy: { createdAt: 'asc' },
           include: {
+            deliveryFiles: {
+              orderBy: [{ role: 'asc' }, { createdAt: 'asc' }],
+              include: { asset: true },
+            },
             beat: {
               include: {
                 audioAsset: true,
@@ -132,35 +137,69 @@ export class PurchasesService {
     });
     if (!purchase) throw new NotFoundException('Compra no encontrada.');
     const downloads = [];
+    const unavailableFiles: Array<{
+      title: string;
+      role: BeatFileRole;
+      label: string;
+      fileName: string;
+    }> = [];
     for (const item of purchase.items) {
-      const masterFile = item.beat.files.find((file) => file.role === BeatFileRole.MASTER);
-      const attached = [
-        masterFile
-          ? {
-              role: masterFile.role,
-              label: masterFile.label,
-              asset: masterFile.asset,
-            }
-          : { role: BeatFileRole.MASTER, label: 'Master', asset: item.beat.audioAsset },
-        ...item.beat.files
-          .filter(
-            (file) =>
-              file.role !== BeatFileRole.MASTER &&
-              this.isFileIncludedInLicense(file.role, item.includesStems),
-          )
-          .map((file) => ({
+      const attached = item.deliveryFiles.length
+        ? item.deliveryFiles.map((file) => ({
             role: file.role,
             label: file.label,
-            asset: file.asset,
-          })),
-      ].filter((file) => file.asset.status === FileAssetStatus.READY);
-      for (const file of attached) {
+            asset: { ...file.asset, originalName: file.originalName },
+          }))
+        : (() => {
+            const masterFile = item.beat.files.find((file) => file.role === BeatFileRole.MASTER);
+            return [
+              masterFile
+                ? {
+                    role: masterFile.role,
+                    label: masterFile.label,
+                    asset: masterFile.asset,
+                  }
+                : { role: BeatFileRole.MASTER, label: 'Master', asset: item.beat.audioAsset },
+              ...item.beat.files
+                .filter(
+                  (file) =>
+                    file.role !== BeatFileRole.MASTER &&
+                    this.isFileIncludedInLicense(file.role, item.includesStems),
+                )
+                .map((file) => ({
+                  role: file.role,
+                  label: file.label,
+                  asset: file.asset,
+                })),
+            ];
+          })();
+      for (const file of attached.filter(
+        (candidate) => candidate.asset.status !== FileAssetStatus.READY,
+      )) {
+        unavailableFiles.push({
+          title: item.title,
+          role: file.role,
+          label: file.label ?? file.asset.originalName,
+          fileName: file.asset.originalName,
+        });
+      }
+      const readyFiles = attached.filter((file) => file.asset.status === FileAssetStatus.READY);
+      const currentAssetIds = new Set([
+        item.beat.audioAsset.id,
+        ...item.beat.files.map((file) => file.assetId),
+      ]);
+      for (const file of readyFiles) {
         const signed = await this.files.withUrl(file.asset);
         await this.prisma.beatEvent.create({
           data: {
             beatId: item.beatId,
             type: 'DOWNLOAD',
-            metadata: { orderId: id, assetId: file.asset.id },
+            metadata: {
+              orderId: id,
+              assetId: file.asset.id,
+              ...(userId ? { userId } : {}),
+              ...(ipAddress ? { ipAddress } : {}),
+            },
           },
         });
         downloads.push({
@@ -171,11 +210,51 @@ export class PurchasesService {
           role: file.role,
           label: file.label ?? file.asset.originalName,
           fileName: file.asset.originalName,
+          replaced: !currentAssetIds.has(file.asset.id),
           url: signed.audioUrl ?? signed.downloadUrl ?? signed.imageUrl ?? null,
         });
       }
     }
-    return { orderId: id, downloads };
+    return { orderId: id, downloads, unavailableFiles };
+  }
+
+  async listDownloadHistory(id: string, userId?: string, accessToken?: string) {
+    const purchase = await this.getPurchase(id, userId, accessToken);
+    const beatIds = [...new Set(purchase.items.map((item) => item.beatId))];
+    if (beatIds.length === 0) return { orderId: id, downloads: [] };
+    const titleByBeatId = new Map(purchase.items.map((item) => [item.beatId, item.title]));
+    const filenameByAssetId = new Map(
+      purchase.items.flatMap((item) =>
+        item.deliveryFiles.map((file) => [file.assetId, file.label ?? file.originalName] as const),
+      ),
+    );
+    const events = await this.prisma.beatEvent.findMany({
+      where: {
+        beatId: { in: beatIds },
+        type: 'DOWNLOAD',
+        metadata: { path: ['orderId'], equals: id },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+      select: { beatId: true, metadata: true, createdAt: true },
+    });
+    return {
+      orderId: id,
+      downloads: events.map((event) => {
+        const metadata =
+          event.metadata && typeof event.metadata === 'object' && !Array.isArray(event.metadata)
+            ? (event.metadata as Record<string, unknown>)
+            : {};
+        const assetId = typeof metadata.assetId === 'string' ? metadata.assetId : null;
+        return {
+          title: titleByBeatId.get(event.beatId) ?? '',
+          fileName: assetId ? (filenameByAssetId.get(assetId) ?? null) : null,
+          userId: typeof metadata.userId === 'string' ? metadata.userId : null,
+          ipAddress: typeof metadata.ipAddress === 'string' ? metadata.ipAddress : null,
+          createdAt: event.createdAt.toISOString(),
+        };
+      }),
+    };
   }
 
   private isFileIncludedInLicense(role: BeatFileRole, includesStems: boolean): boolean {

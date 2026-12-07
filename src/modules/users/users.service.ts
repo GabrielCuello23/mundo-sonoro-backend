@@ -358,7 +358,7 @@ export class UsersService {
   async grantFreeAccess(actorId: string, userId: string, months: number) {
     const producer = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { role: true },
+      select: { role: true, email: true, displayName: true },
     });
     if (!producer) throw new NotFoundException('Usuario no encontrado.');
     if (producer.role !== UserRole.PRODUCER) {
@@ -386,6 +386,12 @@ export class UsersService {
       months,
       freeAccessEndsAt: freeAccessEndsAt.toISOString(),
     });
+    await this.identity.sendFreeAccessGrantedEmail(
+      producer.email,
+      producer.displayName,
+      months,
+      freeAccessEndsAt,
+    );
     return { userId, isFree: true, freeAccessEndsAt: freeAccessEndsAt.toISOString() };
   }
 

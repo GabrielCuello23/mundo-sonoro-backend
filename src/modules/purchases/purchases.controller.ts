@@ -46,7 +46,17 @@ export class PurchasesController {
     @Param('id', new ParseUUIDPipe()) id: string,
     @Headers('x-purchase-access-token') headerToken?: string,
   ) {
-    return this.purchases.listDownloads(id, request.user?.id, headerToken);
+    return this.purchases.listDownloads(id, request.user?.id, headerToken, request.ip);
+  }
+
+  @Get(':id/downloads/history')
+  @PublicRoute()
+  downloadHistory(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Headers('x-purchase-access-token') headerToken?: string,
+  ) {
+    return this.purchases.listDownloadHistory(id, request.user?.id, headerToken);
   }
 
   @Get(':id/contracts')

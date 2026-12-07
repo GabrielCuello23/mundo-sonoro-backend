@@ -1,7 +1,22 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, Req } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Query,
+  Req,
+} from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import type { AuthenticatedRequest } from '../../common/guards/session.guard';
 import { CatalogService } from '../catalog/catalog.service';
+import {
+  CreateAfterSalesCaseDto,
+  ListAfterSalesCasesDto,
+  UpdateAfterSalesCaseDto,
+} from './dto/after-sales.dto';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { AdminService } from './admin.service';
 import {
@@ -23,6 +38,24 @@ export class SuperadminController {
   @Get('business/overview')
   businessOverview(@Query() query: BusinessOverviewQueryDto) {
     return this.admin.getBusinessOverview(query.from, query.to);
+  }
+
+  @Get('after-sales/cases')
+  afterSalesCases(@Query() query: ListAfterSalesCasesDto) {
+    return this.admin.listAfterSalesCases(query);
+  }
+
+  @Post('after-sales/cases')
+  createAfterSalesCase(@Req() request: AuthenticatedRequest, @Body() dto: CreateAfterSalesCaseDto) {
+    return this.admin.createAfterSalesCase(request.user!.id, dto);
+  }
+
+  @Patch('after-sales/cases/:caseId')
+  updateAfterSalesCase(
+    @Param('caseId', new ParseUUIDPipe()) caseId: string,
+    @Body() dto: UpdateAfterSalesCaseDto,
+  ) {
+    return this.admin.updateAfterSalesCase(caseId, dto);
   }
 
   @Get('rewards')

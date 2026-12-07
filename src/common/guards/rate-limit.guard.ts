@@ -61,6 +61,18 @@ export class RateLimitGuard implements CanActivate {
     if (method === 'POST' && path.endsWith('/payments/mercadopago'))
       return { name: 'payment-create', limit: 10, windowSeconds: 60 };
     if (
+      method === 'POST' &&
+      (path.endsWith('/payments/mercadopago/subscription') ||
+        path.endsWith('/payments/mercadopago/subscription-order'))
+    )
+      return { name: 'subscription-payment-create', limit: 10, windowSeconds: 60 };
+    if (method === 'POST' && path.endsWith('/metrics/web-vitals'))
+      return { name: 'web-vitals', limit: 120, windowSeconds: 60 };
+    if (method === 'POST' && path.endsWith('/files/upload-intents'))
+      return { name: 'file-upload-intent', limit: 30, windowSeconds: 60 };
+    if (method === 'POST' && path.includes('/files/') && path.endsWith('/complete'))
+      return { name: 'file-upload-complete', limit: 30, windowSeconds: 60 };
+    if (
       method === 'GET' &&
       (path.includes('/public/catalog') ||
         path.includes('/public/services') ||
