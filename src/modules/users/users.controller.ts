@@ -49,6 +49,13 @@ export class UsersController {
     return this.users.listProducers(query);
   }
 
+  @Get('producers/analytics')
+  @Roles(UserRole.SUPERADMIN, UserRole.STAFF)
+  async producerAnalytics(@Req() request: Request) {
+    await this.userId(request);
+    return this.users.getProducerAnalytics();
+  }
+
   @Get('me')
   async getProfile(@Req() request: Request) {
     return this.users.getProfile(await this.userId(request));

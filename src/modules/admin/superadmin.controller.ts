@@ -30,6 +30,11 @@ export class SuperadminController {
     return this.admin.listRewardTransactions(query);
   }
 
+  @Get('rewards/analytics')
+  rewardAnalytics(@Query() query: RewardTransactionsQueryDto) {
+    return this.admin.getRewardAnalytics(query.from, query.to);
+  }
+
   @Post('rewards/:producerId/adjustment')
   adjustRewardPoints(
     @Req() request: AuthenticatedRequest,

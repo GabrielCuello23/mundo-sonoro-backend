@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import { IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 
 export class ListUsersDto {
   @IsOptional()
@@ -19,4 +19,12 @@ export class ListUsersDto {
   @Min(1)
   @Max(50)
   pageSize = 10;
+
+  @IsOptional()
+  @IsIn(['all', 'paid', 'code', 'unpaid'])
+  paymentSource: 'all' | 'paid' | 'code' | 'unpaid' = 'all';
+
+  @IsOptional()
+  @IsIn(['all', 'verified', 'unverified'])
+  emailVerification: 'all' | 'verified' | 'unverified' = 'all';
 }

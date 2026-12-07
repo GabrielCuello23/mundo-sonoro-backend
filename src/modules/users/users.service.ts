@@ -137,13 +137,47 @@ export class UsersService {
     return { ...user, createdAt: user.createdAt.toISOString() };
   }
 
-  async listProducers(query: { q?: string; page?: number; pageSize?: number } = {}) {
+  async listProducers(
+    query: {
+      q?: string;
+      page?: number;
+      pageSize?: number;
+      paymentSource?: 'all' | 'paid' | 'code' | 'unpaid';
+      emailVerification?: 'all' | 'verified' | 'unverified';
+    } = {},
+  ) {
     const page = Math.max(1, query.page ?? 1);
     const pageSize = Math.min(50, Math.max(1, query.pageSize ?? 10));
     const search = query.q?.trim().slice(0, 120);
+    const now = new Date();
+    const activeSubscription: Prisma.ProducerSubscriptionWhereInput = {
+      status: ProducerSubscriptionStatus.ACTIVE,
+      currentPeriodEndsAt: { gt: now },
+    };
+    const paidSubscription: Prisma.ProducerSubscriptionWhereInput = {
+      ...activeSubscription,
+      lastPaymentStatus: { not: 'free_ticket' },
+      OR: [{ freeAccessEndsAt: null }, { freeAccessEndsAt: { lte: now } }],
+    };
+    const codeSubscription: Prisma.ProducerSubscriptionWhereInput = {
+      ...activeSubscription,
+      lastPaymentStatus: 'free_ticket',
+    };
     const where: Prisma.UserWhereInput = {
       isActive: true,
       role: UserRole.PRODUCER,
+      ...(query.emailVerification === 'verified' ? { emailVerifiedAt: { not: null } } : {}),
+      ...(query.emailVerification === 'unverified' ? { emailVerifiedAt: null } : {}),
+      ...(query.paymentSource === 'paid' ? { producerSubscription: { is: paidSubscription } } : {}),
+      ...(query.paymentSource === 'code' ? { producerSubscription: { is: codeSubscription } } : {}),
+      ...(query.paymentSource === 'unpaid'
+        ? {
+            NOT: [
+              { producerSubscription: { is: paidSubscription } },
+              { producerSubscription: { is: codeSubscription } },
+            ],
+          }
+        : {}),
       ...(search
         ? {
             OR: [
@@ -166,9 +200,16 @@ export class UsersService {
           username: true,
           displayName: true,
           email: true,
+          emailVerifiedAt: true,
           createdAt: true,
           producerSubscription: {
-            select: { freeAccessEndsAt: true },
+            select: {
+              status: true,
+              plan: true,
+              lastPaymentStatus: true,
+              currentPeriodEndsAt: true,
+              freeAccessEndsAt: true,
+            },
           },
           _count: { select: { beats: { where: { status: 'PUBLISHED' } } } },
         },
@@ -180,15 +221,137 @@ export class UsersService {
         username: producer.username ?? this.identity.slugify(producer.displayName),
         displayName: producer.displayName,
         email: producer.email,
+        emailVerified: Boolean(producer.emailVerifiedAt),
         publishedBeatCount: producer._count.beats,
         isFree: Boolean(
           producer.producerSubscription?.freeAccessEndsAt &&
           producer.producerSubscription.freeAccessEndsAt > new Date(),
         ),
         freeAccessEndsAt: producer.producerSubscription?.freeAccessEndsAt?.toISOString() ?? null,
+        subscriptionPlan: producer.producerSubscription?.plan ?? null,
+        paymentSource:
+          producer.producerSubscription?.lastPaymentStatus === 'free_ticket'
+            ? 'code'
+            : producer.producerSubscription?.status === ProducerSubscriptionStatus.ACTIVE &&
+                producer.producerSubscription.currentPeriodEndsAt &&
+                producer.producerSubscription.currentPeriodEndsAt > now &&
+                (!producer.producerSubscription.freeAccessEndsAt ||
+                  producer.producerSubscription.freeAccessEndsAt <= now)
+              ? 'paid'
+              : 'unpaid',
         createdAt: producer.createdAt.toISOString(),
       })),
       pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
+    };
+  }
+
+  async getProducerAnalytics() {
+    const now = new Date();
+    const periodStart = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+    const [producers, activePaid, activeCodes, activeFreeAccess, activeTrials, publishedProducers] =
+      await this.prisma.$transaction([
+        this.prisma.user.findMany({
+          where: { role: UserRole.PRODUCER, isActive: true },
+          select: {
+            createdAt: true,
+            emailVerifiedAt: true,
+            producerSubscription: {
+              select: {
+                status: true,
+                plan: true,
+                lastPaymentStatus: true,
+                currentPeriodEndsAt: true,
+                freeAccessEndsAt: true,
+              },
+            },
+          },
+        }),
+        this.prisma.user.count({
+          where: {
+            role: UserRole.PRODUCER,
+            isActive: true,
+            producerSubscription: {
+              is: {
+                status: ProducerSubscriptionStatus.ACTIVE,
+                currentPeriodEndsAt: { gt: now },
+                lastPaymentStatus: { not: 'free_ticket' },
+                OR: [{ freeAccessEndsAt: null }, { freeAccessEndsAt: { lte: now } }],
+              },
+            },
+          },
+        }),
+        this.prisma.user.count({
+          where: {
+            role: UserRole.PRODUCER,
+            isActive: true,
+            producerSubscription: {
+              is: {
+                status: ProducerSubscriptionStatus.ACTIVE,
+                currentPeriodEndsAt: { gt: now },
+                lastPaymentStatus: 'free_ticket',
+              },
+            },
+          },
+        }),
+        this.prisma.user.count({
+          where: {
+            role: UserRole.PRODUCER,
+            isActive: true,
+            producerSubscription: {
+              is: {
+                status: ProducerSubscriptionStatus.ACTIVE,
+                freeAccessEndsAt: { gt: now },
+                OR: [{ lastPaymentStatus: null }, { lastPaymentStatus: { not: 'free_ticket' } }],
+              },
+            },
+          },
+        }),
+        this.prisma.user.count({
+          where: {
+            role: UserRole.PRODUCER,
+            isActive: true,
+            producerSubscription: {
+              is: { status: ProducerSubscriptionStatus.TRIAL, trialEndsAt: { gt: now } },
+            },
+          },
+        }),
+        this.prisma.user.count({
+          where: {
+            role: UserRole.PRODUCER,
+            isActive: true,
+            beats: { some: { status: 'PUBLISHED' } },
+          },
+        }),
+      ]);
+    const monthlyRegistrations = Array.from({ length: 6 }, (_, index) => {
+      const month = new Date(now.getFullYear(), now.getMonth() - 5 + index, 1);
+      return { month: month.toISOString(), count: 0 };
+    });
+    for (const producer of producers) {
+      if (producer.createdAt >= periodStart) {
+        const index =
+          (producer.createdAt.getFullYear() - periodStart.getFullYear()) * 12 +
+          producer.createdAt.getMonth() -
+          periodStart.getMonth();
+        if (monthlyRegistrations[index]) monthlyRegistrations[index].count += 1;
+      }
+    }
+    return {
+      total: producers.length,
+      verified: producers.filter((producer) => producer.emailVerifiedAt).length,
+      unverified: producers.filter((producer) => !producer.emailVerifiedAt).length,
+      activePaid,
+      activeCodes,
+      activeFreeAccess,
+      activeTrials,
+      publishedProducers,
+      plans: {
+        monthly: producers.filter((producer) => producer.producerSubscription?.plan === 'MONTHLY')
+          .length,
+        pro: producers.filter((producer) => producer.producerSubscription?.plan === 'PRO').length,
+      },
+      monthlyRegistrations,
+      updatedAt: now.toISOString(),
     };
   }
 

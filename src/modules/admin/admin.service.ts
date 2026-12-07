@@ -363,6 +363,46 @@ export class AdminService {
     };
   }
 
+  async getRewardAnalytics(from?: string, to?: string) {
+    const periodWhere = this.queryDateWhere(from, to);
+    const [balances, earnedTotals] = await Promise.all([
+      this.getRewardsLeaderboard(),
+      this.prisma.rewardTransaction.groupBy({
+        by: ['accountId'],
+        where: {
+          ...periodWhere,
+          pointsDelta: { gt: 0 },
+          account: { user: { role: UserRole.PRODUCER } },
+        },
+        _sum: { pointsDelta: true },
+        orderBy: { _sum: { pointsDelta: 'desc' } },
+        take: 10,
+      }),
+    ]);
+    const accounts = earnedTotals.length
+      ? await this.prisma.rewardAccount.findMany({
+          where: {
+            id: { in: earnedTotals.map((item) => item.accountId) },
+            user: { role: UserRole.PRODUCER },
+          },
+          select: { id: true, user: { select: { id: true, displayName: true, username: true } } },
+        })
+      : [];
+    const accountById = new Map(accounts.map((account) => [account.id, account.user]));
+    return {
+      topBalances: balances.slice(0, 10).map(({ id, displayName, username, points }) => ({
+        id,
+        displayName,
+        username,
+        points,
+      })),
+      topEarners: earnedTotals.flatMap((item) => {
+        const user = accountById.get(item.accountId);
+        return user ? [{ ...user, points: item._sum.pointsDelta ?? 0 }] : [];
+      }),
+    };
+  }
+
   async adjustRewardPoints(
     actorId: string,
     producerId: string,

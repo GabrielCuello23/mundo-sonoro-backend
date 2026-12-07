@@ -8,7 +8,12 @@ import { UsersService } from '../users/users.service';
 import { RankingsService } from '../rankings/rankings.service';
 import { SendAssistantMessageDto } from './dto/send-message.dto';
 
-type AssistantAction = { type: 'navigate' | 'ticket'; path?: string; label?: string; id?: string };
+type AssistantAction = {
+  type: 'navigate' | 'ticket' | 'confirm';
+  path?: string;
+  label?: string;
+  id?: string;
+};
 type AssistantResult = {
   content: string;
   action?: AssistantAction;
@@ -116,9 +121,44 @@ export class AssistantService {
     language: AssistantLanguage,
     pagePath: string | undefined,
     conversationId: string,
-    history: Array<{ role: string; content: string }>,
+    history: Array<{ role: string; content: string; metadata?: unknown }>,
   ): Promise<AssistantResult> {
     const normalized = this.normalize(content);
+
+    const previousAssistant = [...history].reverse().find((item) => item.role === 'assistant') as
+      { metadata?: unknown } | undefined;
+    const previousMetadata = previousAssistant?.metadata as
+      { pendingAction?: { type?: string; value?: string | string[] } } | null | undefined;
+    const pendingAction = previousMetadata?.pendingAction;
+    const confirms =
+      /^(confirmar|confirmo|si|guardar|actualizar|confirm|yes|save|sim|salvar|conferma|speichern|bestatigen|oui|confirmer)[.!\s]*$/.test(
+        normalized,
+      );
+    const cancels =
+      /^(cancelar|cancelo|no|cancel|stop|annulla|nein|abbrechen|annuler)[.!\s]*$/.test(normalized);
+    if (pendingAction?.type && cancels) return { content: this.t(language, 'changeCancelled') };
+    if (pendingAction?.type && confirms) {
+      if (pendingAction.type === 'updateBio' && typeof pendingAction.value === 'string') {
+        await this.users.updateProfile(user.id, { bio: pendingAction.value });
+        return {
+          content: this.t(language, 'bioDone'),
+          action: { type: 'navigate', path: '/settings/profile' },
+          metadata: { source: 'profile', sourcePath: '/settings/profile', changed: 'bio' },
+        };
+      }
+      if (pendingAction.type === 'updateMusicPreferences' && Array.isArray(pendingAction.value)) {
+        await this.users.updateProfile(user.id, { musicPreferences: pendingAction.value });
+        return {
+          content: this.t(language, 'prefsDone', pendingAction.value.join(', ')),
+          action: { type: 'navigate', path: '/settings/profile' },
+          metadata: {
+            source: 'profile',
+            sourcePath: '/settings/profile',
+            changed: 'musicPreferences',
+          },
+        };
+      }
+    }
 
     if (
       this.hasAny(normalized, [
@@ -230,6 +270,37 @@ export class AssistantService {
       return this.dashboardSummary(user, language);
     }
 
+    const operationalIntent = this.hasAny(normalized, [
+      'pendientes',
+      'pendiente',
+      'pending',
+      'actividad reciente',
+      'recent activity',
+      'ventas este mes',
+      'ventas del mes',
+      'revenue this month',
+      'ingresos este mes',
+      'revisiones pendientes',
+      'pending reviews',
+      'pending orders',
+      'ordenes pendientes',
+      'órdenes pendientes',
+      'actividad del marketplace',
+      'marketplace activity',
+    ]);
+    if (operationalIntent) {
+      if (!this.hasResource(user.role, 'orders')) {
+        return { content: this.t(language, 'noAccess') };
+      }
+      if (
+        this.hasAny(normalized, ['revisiones', 'reviews', 'review']) &&
+        user.role !== UserRole.SUPERADMIN &&
+        user.role !== UserRole.ADMIN
+      )
+        return { content: this.t(language, 'noAccess') };
+      return this.operationalSummary(user, language, normalized);
+    }
+
     const navigation = this.navigationIntent(normalized, user, language);
     if (navigation) return navigation;
 
@@ -244,17 +315,22 @@ export class AssistantService {
     const publishers = rankings.topPublishers
       .slice(0, 5)
       .map(
-        (item) => `${item.rank}. ${item.storeName || item.displayName} (${item.publishedBeats})`,
+        (item) =>
+          `${this.formatNumber(language, item.rank)}. ${item.storeName || item.displayName} (${this.formatNumber(language, item.publishedBeats)})`,
       );
     const sellers = rankings.topSellers
       .slice(0, 5)
-      .map((item) => `${item.rank}. ${item.storeName || item.displayName} (${item.sales})`);
+      .map(
+        (item) =>
+          `${this.formatNumber(language, item.rank)}. ${item.storeName || item.displayName} (${this.formatNumber(language, item.sales)})`,
+      );
     return {
       content: this.t(language, 'currentRankings', publishers.join('\n'), sellers.join('\n')),
       metadata: {
         topPublishers: rankings.topPublishers.slice(0, 5),
         topSellers: rankings.topSellers.slice(0, 5),
         generatedAt: rankings.generatedAt,
+        sourcePath: '/rankings',
       },
     };
   }
@@ -285,11 +361,10 @@ export class AssistantService {
       .filter((item) => item.length >= 2 && item.length <= 80)
       .slice(0, 12);
     if (!preferences.length) return { content: this.t(language, 'prefsAsk') };
-    const profile = await this.users.updateProfile(user.id, { musicPreferences: preferences });
     return {
-      content: this.t(language, 'prefsDone', preferences.join(', ')),
-      action: { type: 'navigate', path: '/settings/profile' },
-      metadata: { musicPreferences: profile.musicPreferences },
+      content: this.t(language, 'confirmPreferences', preferences.join(', ')),
+      action: { type: 'confirm' },
+      metadata: { pendingAction: { type: 'updateMusicPreferences', value: preferences } },
     };
   }
 
@@ -312,11 +387,10 @@ export class AssistantService {
     ]);
     if (!value) return { content: this.t(language, 'bioAsk') };
     const bio = value.slice(0, 500);
-    await this.users.updateProfile(user.id, { bio });
     return {
-      content: this.t(language, 'bioDone'),
-      action: { type: 'navigate', path: '/settings/profile' },
-      metadata: { bio },
+      content: this.t(language, 'confirmBio', bio),
+      action: { type: 'confirm' },
+      metadata: { pendingAction: { type: 'updateBio', value: bio } },
     };
   }
 
@@ -331,13 +405,18 @@ export class AssistantService {
         content: this.t(
           language,
           'producerStats',
-          data.stats.publishedBeats,
-          data.stats.sales,
-          data.stats.plays,
-          data.stats.grossRevenue.toFixed(2),
+          this.formatNumber(language, data.stats.publishedBeats),
+          this.formatNumber(language, data.stats.sales),
+          this.formatNumber(language, data.stats.plays),
+          this.formatNumber(language, data.stats.grossRevenue, 2),
         ),
         action: { type: 'navigate', path: '/' },
-        metadata: { stats: data.stats },
+        metadata: {
+          stats: data.stats,
+          source: 'producerDashboard',
+          sourcePath: '/',
+          generatedAt: new Date().toISOString(),
+        },
       };
     }
     if (role === UserRole.BUYER) {
@@ -346,11 +425,16 @@ export class AssistantService {
         content: this.t(
           language,
           'buyerStats',
-          data?.stats.likedBeats ?? 0,
-          data?.stats.favoriteProducers ?? 0,
+          this.formatNumber(language, data?.stats.likedBeats ?? 0),
+          this.formatNumber(language, data?.stats.favoriteProducers ?? 0),
         ),
         action: { type: 'navigate', path: '/settings/profile' },
-        metadata: { stats: data?.stats ?? null },
+        metadata: {
+          stats: data?.stats ?? null,
+          source: 'buyerDashboard',
+          sourcePath: '/settings/profile',
+          generatedAt: new Date().toISOString(),
+        },
       };
     }
     if (role === UserRole.STAFF) {
@@ -364,13 +448,99 @@ export class AssistantService {
       content: this.t(
         language,
         'adminStats',
-        data.stats.publishedBeats,
-        data.stats.orders,
-        data.stats.grossRevenue.toFixed(2),
-        data.stats.pendingReviews,
+        this.formatNumber(language, data.stats.publishedBeats),
+        this.formatNumber(language, data.stats.orders),
+        this.formatNumber(language, data.stats.grossRevenue, 2),
+        this.formatNumber(language, data.stats.pendingReviews),
       ),
       action: { type: 'navigate', path: '/' },
-      metadata: { stats: data.stats },
+      metadata: {
+        stats: data.stats,
+        source: 'adminDashboard',
+        sourcePath: '/',
+        generatedAt: new Date().toISOString(),
+      },
+    };
+  }
+
+  private async operationalSummary(
+    user: PublicUser,
+    language: AssistantLanguage,
+    normalized: string,
+  ): Promise<AssistantResult> {
+    if (user.role === UserRole.PRODUCER) {
+      const [dashboard, pendingOrders] = await Promise.all([
+        this.admin.getProducerDashboard(user.id),
+        this.prisma.order.count({
+          where: { status: 'PENDING', items: { some: { producerId: user.id } } },
+        }),
+      ]);
+      const revenueChange =
+        dashboard.stats.revenueChange === null
+          ? this.t(language, 'changeUnavailable')
+          : this.formatPercent(language, dashboard.stats.revenueChange);
+      return {
+        content: this.t(
+          language,
+          'producerOperational',
+          this.formatNumber(language, pendingOrders),
+          this.formatNumber(language, dashboard.stats.sales),
+          revenueChange,
+        ),
+        action: { type: 'navigate', path: '/orders' },
+        metadata: {
+          source: 'producerDashboard',
+          sourcePath: '/orders',
+          generatedAt: new Date().toISOString(),
+          stats: {
+            pendingOrders,
+            sales: dashboard.stats.sales,
+            revenueChange: dashboard.stats.revenueChange,
+          },
+        },
+      };
+    }
+    if (user.role !== UserRole.SUPERADMIN && user.role !== UserRole.ADMIN) {
+      return { content: this.t(language, 'noAccess') };
+    }
+    const [dashboard, pendingOrders] = await Promise.all([
+      this.admin.getDashboard(),
+      this.prisma.order.count({ where: { status: 'PENDING' } }),
+    ]);
+    const revenueChange =
+      dashboard.stats.revenueChange === null
+        ? this.t(language, 'changeUnavailable')
+        : this.formatPercent(language, dashboard.stats.revenueChange);
+    const wantsActivity = this.hasAny(normalized, ['actividad', 'activity', 'reciente', 'recent']);
+    const content = wantsActivity
+      ? this.t(
+          language,
+          'operationalActivity',
+          this.formatNumber(language, dashboard.recentBeats.length),
+          this.formatNumber(language, dashboard.stats.pendingReviews),
+          this.formatNumber(language, pendingOrders),
+        )
+      : this.t(
+          language,
+          'operationalSummary',
+          this.formatNumber(language, pendingOrders),
+          this.formatNumber(language, dashboard.stats.pendingReviews),
+          revenueChange,
+        );
+    return {
+      content,
+      action: { type: 'navigate', path: wantsActivity ? '/' : '/orders' },
+      metadata: {
+        source: 'dashboard',
+        sourcePath: wantsActivity ? '/' : '/orders',
+        generatedAt: new Date().toISOString(),
+        stats: {
+          pendingOrders,
+          pendingReviews: dashboard.stats.pendingReviews,
+          revenueChange: dashboard.stats.revenueChange,
+          recentBeats: wantsActivity ? dashboard.recentBeats.slice(0, 5) : undefined,
+        },
+      },
     };
   }
 
@@ -892,6 +1062,17 @@ export class AssistantService {
       ? (value as AssistantLanguage)
       : 'es';
   }
+  private formatNumber(language: AssistantLanguage, value: number, fractionDigits = 0) {
+    return new Intl.NumberFormat(language, {
+      minimumFractionDigits: fractionDigits,
+      maximumFractionDigits: fractionDigits,
+    }).format(value);
+  }
+  private formatPercent(language: AssistantLanguage, value: number) {
+    return new Intl.NumberFormat(language, { style: 'percent', maximumFractionDigits: 0 }).format(
+      value / 100,
+    );
+  }
   private normalize(value: string) {
     return value
       .toLowerCase()
@@ -907,6 +1088,13 @@ export class AssistantService {
       es: {
         prefsAsk:
           'Decime qué géneros, estilos o artistas querés guardar, por ejemplo: “mis gustos son house, funk y jazz”.',
+        confirmPreferences: `¿Querés guardar estos gustos musicales? ${values[0] ?? ''}`,
+        confirmBio: `¿Querés guardar esta descripción? “${values[0] ?? ''}”`,
+        changeCancelled: 'Listo, cancelé el cambio. No se modificó tu perfil.',
+        operationalSummary: `Hay ${values[0]} órdenes pendientes y ${values[1]} revisiones pendientes. Variación de ingresos frente al mes anterior: ${values[2]}.`,
+        operationalActivity: `Actividad reciente: ${values[0]} beats registrados en el panel, ${values[1]} revisiones pendientes y ${values[2]} órdenes pendientes.`,
+        producerOperational: `Tenés ${values[0]} órdenes pendientes en tu catálogo y llevás ${values[1]} ventas. Variación de ingresos frente al mes anterior: ${values[2]}.`,
+        changeUnavailable: 'sin datos comparables',
         prefsDone: `Listo: guardé tus gustos musicales como ${values[0] ?? ''}. También podés revisarlos en tu perfil.`,
         bioAsk:
           'Decime el texto exacto que querés usar como descripción, por ejemplo: “mi descripción es productor de hip hop y beatmaker”.',
@@ -932,6 +1120,13 @@ export class AssistantService {
       en: {
         prefsAsk:
           'Tell me which genres, styles, or artists to save, for example: “my tastes are house, funk and jazz”.',
+        confirmPreferences: `Would you like to save these music preferences? ${values[0] ?? ''}`,
+        confirmBio: `Would you like to save this description? “${values[0] ?? ''}”`,
+        changeCancelled: 'The change was cancelled. Your profile was not modified.',
+        operationalSummary: `There are ${values[0]} pending orders and ${values[1]} pending reviews. Revenue change compared with last month: ${values[2]}.`,
+        operationalActivity: `Recent activity: ${values[0]} beats are listed in the dashboard, with ${values[1]} pending reviews and ${values[2]} pending orders.`,
+        producerOperational: `You have ${values[0]} pending orders in your catalog and ${values[1]} sales. Revenue change compared with last month: ${values[2]}.`,
+        changeUnavailable: 'no comparable data',
         prefsDone: `Done: I saved your musical tastes as ${values[0] ?? ''}. You can also review them in your profile.`,
         bioAsk:
           'Tell me the exact text you want as your description, for example: “my description is a hip-hop producer and beatmaker”.',
@@ -957,6 +1152,13 @@ export class AssistantService {
       pt: {
         prefsAsk:
           'Diga quais gêneros, estilos ou artistas quer salvar, por exemplo: “meus gostos são house, funk e jazz”.',
+        confirmPreferences: `Quer salvar estas preferências musicais? ${values[0] ?? ''}`,
+        confirmBio: `Quer salvar esta descrição? “${values[0] ?? ''}”`,
+        changeCancelled: 'A alteração foi cancelada. Seu perfil não foi modificado.',
+        operationalSummary: `Há ${values[0]} pedidos pendentes e ${values[1]} revisões pendentes. Variação da receita em relação ao mês passado: ${values[2]}.`,
+        operationalActivity: `Atividade recente: ${values[0]} beats aparecem no painel, com ${values[1]} revisões e ${values[2]} pedidos pendentes.`,
+        producerOperational: `Você tem ${values[0]} pedidos pendentes no catálogo e ${values[1]} vendas. Variação da receita em relação ao mês passado: ${values[2]}.`,
+        changeUnavailable: 'sem dados comparáveis',
         prefsDone: `Pronto: salvei seus gostos musicais como ${values[0] ?? ''}. Você também pode revisá-los no perfil.`,
         bioAsk: 'Diga o texto exato para sua descrição.',
         bioDone: 'Pronto, atualizei sua descrição de produtor.',
@@ -979,6 +1181,13 @@ export class AssistantService {
       it: {
         prefsAsk: 'Dimmi quali generi o artisti vuoi salvare.',
         prefsDone: `Fatto: ho salvato i tuoi gusti come ${values[0] ?? ''}.`,
+        confirmPreferences: `Vuoi salvare queste preferenze musicali? ${values[0] ?? ''}`,
+        confirmBio: `Vuoi salvare questa descrizione? “${values[0] ?? ''}”`,
+        changeCancelled: 'Modifica annullata. Il profilo non è stato modificato.',
+        operationalSummary: `Ci sono ${values[0]} ordini e ${values[1]} revisioni in attesa. Variazione dei ricavi rispetto al mese scorso: ${values[2]}.`,
+        operationalActivity: `Attività recente: ${values[0]} beat nel dashboard, ${values[1]} revisioni e ${values[2]} ordini in attesa.`,
+        producerOperational: `Hai ${values[0]} ordini in attesa nel catalogo e ${values[1]} vendite. Variazione dei ricavi rispetto al mese scorso: ${values[2]}.`,
+        changeUnavailable: 'nessun dato confrontabile',
         bioAsk: 'Dimmi il testo esatto per la tua descrizione.',
         bioDone: 'Fatto, ho aggiornato la descrizione del produttore.',
         producerStats: `I tuoi numeri: ${values[0]} beat pubblicati, ${values[1]} vendite, ${values[2]} riproduzioni e ${values[3]} di ricavi lordi.`,
@@ -1000,6 +1209,13 @@ export class AssistantService {
       de: {
         prefsAsk: 'Nenne mir die Genres oder Künstler, die ich speichern soll.',
         prefsDone: `Erledigt: Deine Musikvorlieben sind jetzt ${values[0] ?? ''}.`,
+        confirmPreferences: `Möchtest du diese Musikvorlieben speichern? ${values[0] ?? ''}`,
+        confirmBio: `Möchtest du diese Beschreibung speichern? „${values[0] ?? ''}“`,
+        changeCancelled: 'Die Änderung wurde abgebrochen. Dein Profil wurde nicht geändert.',
+        operationalSummary: `Es gibt ${values[0]} ausstehende Bestellungen und ${values[1]} ausstehende Prüfungen. Umsatzänderung gegenüber dem Vormonat: ${values[2]}.`,
+        operationalActivity: `Aktuelle Aktivität: ${values[0]} Beats im Dashboard, ${values[1]} ausstehende Prüfungen und ${values[2]} ausstehende Bestellungen.`,
+        producerOperational: `Du hast ${values[0]} offene Bestellungen in deinem Katalog und ${values[1]} Verkäufe. Umsatzänderung gegenüber dem Vormonat: ${values[2]}.`,
+        changeUnavailable: 'keine vergleichbaren Daten',
         bioAsk: 'Nenne mir den genauen Text für deine Beschreibung.',
         bioDone: 'Erledigt, ich habe deine Produzentenbeschreibung aktualisiert.',
         producerStats: `Deine Zahlen: ${values[0]} veröffentlichte Beats, ${values[1]} Verkäufe, ${values[2]} Wiedergaben und ${values[3]} Bruttoumsatz.`,
@@ -1022,6 +1238,13 @@ export class AssistantService {
       fr: {
         prefsAsk: 'Indiquez les genres ou artistes à enregistrer.',
         prefsDone: `C’est fait : vos goûts sont maintenant ${values[0] ?? ''}.`,
+        confirmPreferences: `Voulez-vous enregistrer ces goûts musicaux ? ${values[0] ?? ''}`,
+        confirmBio: `Voulez-vous enregistrer cette description ? « ${values[0] ?? ''} »`,
+        changeCancelled: 'Modification annulée. Votre profil n’a pas été modifié.',
+        operationalSummary: `Il y a ${values[0]} commandes et ${values[1]} révisions en attente. Évolution des revenus par rapport au mois précédent : ${values[2]}.`,
+        operationalActivity: `Activité récente : ${values[0]} beats dans le tableau de bord, ${values[1]} révisions et ${values[2]} commandes en attente.`,
+        producerOperational: `Vous avez ${values[0]} commandes en attente dans votre catalogue et ${values[1]} ventes. Évolution des revenus par rapport au mois précédent : ${values[2]}.`,
+        changeUnavailable: 'aucune donnée comparable',
         bioAsk: 'Indiquez le texte exact de votre description.',
         bioDone: 'C’est fait, votre description de producteur est à jour.',
         producerStats: `Vos chiffres : ${values[0]} beats publiés, ${values[1]} ventes, ${values[2]} écoutes et ${values[3]} de revenus bruts.`,
