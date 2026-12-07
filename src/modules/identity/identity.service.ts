@@ -23,6 +23,7 @@ import { hash, compare } from 'bcryptjs';
 import { PrismaService } from '../../database/prisma.service';
 import { EmailCodeRequestDto, EmailCodeVerifyDto } from './dto/email-code.dto';
 import { PasswordLoginDto } from './dto/password-login.dto';
+import { ChangePasswordDto } from './dto/change-password.dto';
 import { RegisterDto } from './dto/register.dto';
 import { EmailVerificationDto } from './dto/email-verification.dto';
 import { createLoginCodeEmail } from './email-templates/login-code-email';
@@ -219,6 +220,64 @@ export class IdentityService {
       data: { lastLoginAt: new Date() },
     });
     return this.withSession(identity.user, 'password-login', context);
+  }
+
+  async passwordStatus(userId: string): Promise<{ hasPassword: boolean }> {
+    const identity = await this.prisma.authIdentity.findFirst({
+      where: { userId, provider: AuthProvider.PASSWORD },
+      select: { passwordHash: true },
+    });
+    return { hasPassword: Boolean(identity?.passwordHash) };
+  }
+
+  async changePassword(
+    userId: string,
+    dto: ChangePasswordDto,
+    context?: SessionContext,
+  ): Promise<AuthResult> {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user || !user.isActive) throw new UnauthorizedException('Sesión inválida o expirada');
+
+    const identity = await this.prisma.authIdentity.findFirst({
+      where: { userId, provider: AuthProvider.PASSWORD },
+    });
+    const email = this.normalizeEmail(user.email);
+    const rateLimitKeys = this.rateLimitKeys('password-change', email, context?.ipAddress);
+    await this.assertRateLimit(
+      rateLimitKeys,
+      this.config.get<number>('auth.loginMaxAttempts') ?? 5,
+    );
+
+    if (identity?.passwordHash) {
+      if (!dto.currentPassword || !(await compare(dto.currentPassword, identity.passwordHash))) {
+        await this.recordRateLimitFailure(rateLimitKeys);
+        throw new UnauthorizedException('La contraseña actual es incorrecta');
+      }
+      if (dto.currentPassword === dto.newPassword)
+        throw new BadRequestException('La nueva contraseña debe ser diferente');
+    }
+
+    await this.clearRateLimit(rateLimitKeys);
+    const passwordHash = await hash(dto.newPassword, 12);
+    if (identity) {
+      await this.prisma.authIdentity.update({
+        where: { id: identity.id },
+        data: { passwordHash, providerAccountId: email, providerEmail: email },
+      });
+    } else {
+      await this.prisma.authIdentity.create({
+        data: {
+          userId,
+          provider: AuthProvider.PASSWORD,
+          providerAccountId: email,
+          providerEmail: email,
+          passwordHash,
+        },
+      });
+    }
+
+    await this.revokeAllSessions(userId);
+    return this.withSession(user, 'password-change', context);
   }
 
   async requestLoginCode(

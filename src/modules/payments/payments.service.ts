@@ -448,7 +448,7 @@ export class PaymentsService {
     const paymentClient = this.mercadoPagoPayment(sellerAccessToken);
     const feePercent = Math.max(
       0,
-      Math.min(100, this.config.get<number>('mercadopago.marketplaceFeePercent') ?? 10),
+      Math.min(100, this.config.get<number>('mercadopago.marketplaceFeePercent') ?? 1),
     );
     const marketplaceFeeCents = Math.round((totalCents * feePercent) / 100);
 
@@ -768,7 +768,7 @@ export class PaymentsService {
     });
     const feePercent = Math.max(
       0,
-      Math.min(100, this.config.get<number>('mercadopago.marketplaceFeePercent') ?? 10),
+      Math.min(100, this.config.get<number>('mercadopago.marketplaceFeePercent') ?? 1),
     );
     const marketplaceFeeCents = Math.round((license.priceCents * feePercent) / 100);
     try {
@@ -889,7 +889,7 @@ export class PaymentsService {
     const externalReference = `service_${randomUUID()}`;
     const feePercent = Math.max(
       0,
-      Math.min(100, this.config.get<number>('mercadopago.marketplaceFeePercent') ?? 10),
+      Math.min(100, this.config.get<number>('mercadopago.marketplaceFeePercent') ?? 1),
     );
     const marketplaceFeeCents = Math.round((order.agreedPriceCents * feePercent) / 100);
     try {

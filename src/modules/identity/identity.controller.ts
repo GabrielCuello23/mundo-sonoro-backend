@@ -6,6 +6,7 @@ import { Public } from '../../common/decorators/public.decorator';
 import { EmailCodeRequestDto, EmailCodeVerifyDto } from './dto/email-code.dto';
 import { EmailVerificationDto } from './dto/email-verification.dto';
 import type { AuthenticatedRequest } from '../../common/guards/session.guard';
+import { ChangePasswordDto } from './dto/change-password.dto';
 import { PasswordLoginDto } from './dto/password-login.dto';
 import { RegisterDto } from './dto/register.dto';
 import { IdentityService, type SessionContext } from './identity.service';
@@ -39,6 +40,27 @@ export class IdentityController {
     @Res({ passthrough: true }) response: Response,
   ) {
     const result = await this.identity.loginWithPassword(dto, this.sessionContext(request));
+    this.setSessionCookie(response, result.token);
+    return { user: result.user };
+  }
+
+  @Get('password/status')
+  passwordStatus(@Req() request: AuthenticatedRequest) {
+    return this.identity.passwordStatus(request.user!.id);
+  }
+
+  @Post('password/change')
+  @HttpCode(HttpStatus.OK)
+  async changePassword(
+    @Req() request: AuthenticatedRequest,
+    @Body() dto: ChangePasswordDto,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const result = await this.identity.changePassword(
+      request.user!.id,
+      dto,
+      this.sessionContext(request),
+    );
     this.setSessionCookie(response, result.token);
     return { user: result.user };
   }

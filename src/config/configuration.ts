@@ -64,7 +64,7 @@ export default () => ({
     accessToken: process.env.MERCADOPAGO_ACCESS_TOKEN,
     environment: process.env.MERCADOPAGO_ENVIRONMENT ?? 'test',
     currencyId: process.env.MERCADOPAGO_CURRENCY_ID ?? 'ARS',
-    marketplaceFeePercent: Number(process.env.MERCADOPAGO_MARKETPLACE_FEE_PERCENT ?? 10),
+    marketplaceFeePercent: Number(process.env.MERCADOPAGO_MARKETPLACE_FEE_PERCENT ?? 1),
     encryptionKey: process.env.MERCADOPAGO_ENCRYPTION_KEY,
     oauthRedirectUri:
       process.env.MERCADOPAGO_OAUTH_REDIRECT_URI ??
