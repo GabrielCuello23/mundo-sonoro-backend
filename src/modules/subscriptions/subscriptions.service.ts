@@ -1,5 +1,11 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma, ProducerPlan, ProducerSubscriptionStatus, UserRole } from '@prisma/client';
+import {
+  Prisma,
+  ProducerPlan,
+  ProducerSubscriptionPaymentKind,
+  ProducerSubscriptionStatus,
+  UserRole,
+} from '@prisma/client';
 import { randomInt } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service';
 import { RedeemSubscriptionTicketDto } from './dto/redeem-subscription-ticket.dto';
@@ -108,7 +114,12 @@ export class SubscriptionsService {
     };
   }
 
-  async createTickets(quantity: number, plan: ProducerPlan, accessDurationMonths: number) {
+  async createTickets(
+    quantity: number,
+    plan: ProducerPlan,
+    accessDurationMonths: number,
+    actorId: string,
+  ) {
     const createdCodes: string[] = [];
 
     await this.prisma.$transaction(async (transaction) => {
@@ -128,14 +139,33 @@ export class SubscriptionsService {
       }
     });
 
+    await this.prisma.auditLog.create({
+      data: {
+        userId: actorId,
+        action: 'SUBSCRIPTION_CODES_CREATED',
+        entityType: 'SUBSCRIPTION_TICKET',
+        metadata: { quantity: createdCodes.length, plan, accessDurationMonths },
+      },
+    });
+
     return { created: createdCodes.length };
   }
 
-  async deleteTicket(id: string) {
+  async deleteTicket(id: string, actorId: string) {
     const deleted = await this.prisma.producerSubscriptionTicket.deleteMany({
       where: { id, usedAt: null },
     });
-    if (deleted.count === 1) return { deleted: true, id };
+    if (deleted.count === 1) {
+      await this.prisma.auditLog.create({
+        data: {
+          userId: actorId,
+          action: 'SUBSCRIPTION_CODE_DELETED',
+          entityType: 'SUBSCRIPTION_TICKET',
+          entityId: id,
+        },
+      });
+      return { deleted: true, id };
+    }
 
     const ticket = await this.prisma.producerSubscriptionTicket.findUnique({
       where: { id },
@@ -176,10 +206,20 @@ export class SubscriptionsService {
       now,
     );
     if (status !== subscription.status) {
-      await this.prisma.producerSubscription.update({
-        where: { id: subscription.id },
-        data: { status },
-      });
+      await this.prisma.$transaction([
+        this.prisma.producerSubscription.update({
+          where: { id: subscription.id },
+          data: { status },
+        }),
+        this.prisma.auditLog.create({
+          data: {
+            action: 'PRODUCER_SUBSCRIPTION_STATUS_CHANGED',
+            entityType: 'PRODUCER_SUBSCRIPTION',
+            entityId: userId,
+            metadata: { previousStatus: subscription.status, nextStatus: status },
+          },
+        }),
+      ]);
     }
     const isTrial = status === ProducerSubscriptionStatus.TRIAL;
     const isActive = status === ProducerSubscriptionStatus.ACTIVE;
@@ -257,25 +297,56 @@ export class SubscriptionsService {
     const endsAt = new Date(startedAt);
     const subscription = await this.prisma.producerSubscription.findUniqueOrThrow({
       where: { userId },
-      select: { plan: true, pendingPlan: true },
+      select: {
+        plan: true,
+        pendingPlan: true,
+        status: true,
+        currentPeriodStartedAt: true,
+        monthlyPriceCents: true,
+        currency: true,
+      },
     });
     endsAt.setMonth(endsAt.getMonth() + 1);
-    return this.prisma.producerSubscription.update({
-      where: { userId },
-      data: {
-        status: ProducerSubscriptionStatus.ACTIVE,
-        plan: subscription.pendingPlan ?? subscription.plan,
-        pendingPlan: null,
-        currentPeriodStartedAt: startedAt,
-        currentPeriodEndsAt: endsAt,
-        freeAccessEndsAt: null,
-        providerPaymentId,
-        providerOrderId: null,
-        providerExternalReference: null,
-        lastPaymentStatus: providerStatus,
-        lastPaymentAt: startedAt,
-        lastPaymentRaw: raw as object,
-      },
+    const plan = subscription.pendingPlan ?? subscription.plan;
+    const kind =
+      subscription.status === ProducerSubscriptionStatus.TRIAL
+        ? ProducerSubscriptionPaymentKind.TRIAL_CONVERSION
+        : subscription.currentPeriodStartedAt
+          ? ProducerSubscriptionPaymentKind.RENEWAL
+          : ProducerSubscriptionPaymentKind.PAYMENT;
+    return this.prisma.$transaction(async (transaction) => {
+      const updated = await transaction.producerSubscription.update({
+        where: { userId },
+        data: {
+          status: ProducerSubscriptionStatus.ACTIVE,
+          plan,
+          pendingPlan: null,
+          currentPeriodStartedAt: startedAt,
+          currentPeriodEndsAt: endsAt,
+          freeAccessEndsAt: null,
+          providerPaymentId,
+          providerOrderId: null,
+          providerExternalReference: null,
+          lastPaymentStatus: providerStatus,
+          lastPaymentAt: startedAt,
+          lastPaymentRaw: raw as object,
+        },
+      });
+      await transaction.producerSubscriptionPayment.createMany({
+        data: [
+          {
+            userId,
+            providerPaymentId,
+            plan,
+            amountCents: subscription.monthlyPriceCents,
+            currency: subscription.currency,
+            kind,
+            createdAt: startedAt,
+          },
+        ],
+        skipDuplicates: true,
+      });
+      return updated;
     });
   }
 
@@ -333,6 +404,15 @@ export class SubscriptionsService {
           lastPaymentRaw: { source: 'subscription_ticket', ticketId: ticket.id },
           monthlyPriceCents: PRODUCER_PLAN_PRICES[ticket.plan],
           currency: PRODUCER_MONTHLY_CURRENCY,
+        },
+      });
+      await transaction.auditLog.create({
+        data: {
+          userId,
+          action: 'SUBSCRIPTION_CODE_REDEEMED',
+          entityType: 'SUBSCRIPTION_TICKET',
+          entityId: ticket.id,
+          metadata: { plan: ticket.plan, accessDurationMonths: ticket.accessDurationMonths },
         },
       });
 

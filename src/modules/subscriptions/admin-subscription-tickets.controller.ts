@@ -1,5 +1,16 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Query,
+  Req,
+} from '@nestjs/common';
 import { UserRole } from '@prisma/client';
+import type { AuthenticatedRequest } from '../../common/guards/session.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CreateSubscriptionTicketsDto } from './dto/create-subscription-tickets.dto';
 import { SubscriptionsService } from './subscriptions.service';
@@ -16,12 +27,17 @@ export class AdminSubscriptionTicketsController {
   }
 
   @Post()
-  createTickets(@Body() dto: CreateSubscriptionTicketsDto) {
-    return this.subscriptions.createTickets(dto.quantity, dto.plan, dto.accessDurationMonths);
+  createTickets(@Req() request: AuthenticatedRequest, @Body() dto: CreateSubscriptionTicketsDto) {
+    return this.subscriptions.createTickets(
+      dto.quantity,
+      dto.plan,
+      dto.accessDurationMonths,
+      request.user!.id,
+    );
   }
 
   @Delete(':id')
-  deleteTicket(@Param('id', new ParseUUIDPipe()) id: string) {
-    return this.subscriptions.deleteTicket(id);
+  deleteTicket(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.subscriptions.deleteTicket(id, request.user!.id);
   }
 }

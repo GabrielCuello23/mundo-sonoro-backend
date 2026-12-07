@@ -1260,6 +1260,110 @@ export class CatalogService {
     };
   }
 
+  async listModerationQueue(page = 1, pageSize = 10, query = '') {
+    const search = query.trim().slice(0, 120);
+    const where: Prisma.BeatWhereInput = {
+      status: BeatStatus.DRAFT,
+      ...(search
+        ? {
+            OR: [
+              { title: { contains: search, mode: 'insensitive' } },
+              { owner: { displayName: { contains: search, mode: 'insensitive' } } },
+              { owner: { email: { contains: search, mode: 'insensitive' } } },
+            ],
+          }
+        : {}),
+    };
+    const [total, beats] = await this.prisma.$transaction([
+      this.prisma.beat.count({ where }),
+      this.prisma.beat.findMany({
+        where,
+        orderBy: { createdAt: 'asc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+        include: {
+          licenses: { orderBy: { sortOrder: 'asc' } },
+          audioAsset: true,
+          coverAsset: true,
+          owner: { select: { id: true, displayName: true, username: true, email: true } },
+          _count: { select: { likes: true } },
+        },
+      }),
+    ]);
+    return {
+      items: await Promise.all(
+        beats.map(async (beat) => ({ ...(await this.toView(beat)), producer: beat.owner })),
+      ),
+      pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
+    };
+  }
+
+  async reviewBeat(
+    actorId: string,
+    beatId: string,
+    decision: 'approve' | 'reject',
+    reason: string,
+  ) {
+    const existing = await this.prisma.beat.findUnique({
+      where: { id: beatId },
+      include: {
+        licenses: { orderBy: { sortOrder: 'asc' } },
+        audioAsset: true,
+        coverAsset: true,
+        owner: { select: { id: true, displayName: true, username: true, email: true } },
+        _count: { select: { likes: true } },
+      },
+    });
+    if (!existing) throw new NotFoundException('Beat no encontrado.');
+    if (existing.status !== BeatStatus.DRAFT)
+      throw new BadRequestException('Este beat ya no está pendiente de revisión.');
+    const nextStatus = decision === 'approve' ? BeatStatus.PUBLISHED : BeatStatus.ARCHIVED;
+    if (decision === 'approve') {
+      if (!existing.licenses.some((license) => license.enabled))
+        throw new BadRequestException('El beat necesita al menos una licencia habilitada.');
+      this.assertFreeDownloadConfiguration(
+        existing.freeDownloadEnabled,
+        existing.freeDownloadMode,
+        existing.licenses,
+      );
+    }
+    const updated = await this.prisma.$transaction(async (transaction) => {
+      const beat = await transaction.beat.update({
+        where: { id: beatId },
+        data: { status: nextStatus, scheduledAt: null },
+        include: {
+          licenses: { orderBy: { sortOrder: 'asc' } },
+          audioAsset: true,
+          coverAsset: true,
+          _count: { select: { likes: true } },
+        },
+      });
+      await transaction.auditLog.create({
+        data: {
+          userId: actorId,
+          action: decision === 'approve' ? 'BEAT_MODERATION_APPROVED' : 'BEAT_MODERATION_REJECTED',
+          entityType: 'BEAT',
+          entityId: beatId,
+          metadata: {
+            title: existing.title,
+            producerId: existing.ownerId,
+            producerName: existing.owner.displayName,
+            previousStatus: existing.status,
+            nextStatus,
+            reason: reason.trim(),
+          },
+        },
+      });
+      return beat;
+    });
+    return {
+      decision,
+      reason: reason.trim(),
+      producer: existing.owner,
+      beat: await this.toView(updated),
+    };
+  }
+
   async updateStatus(
     ownerId: string,
     id: string,

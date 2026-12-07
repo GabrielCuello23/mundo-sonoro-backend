@@ -1,6 +1,17 @@
-import { Injectable } from '@nestjs/common';
-import { BeatEventType, BeatStatus, OrderStatus, PaymentStatus, UserRole } from '@prisma/client';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BeatEventType,
+  BeatStatus,
+  OrderStatus,
+  PaymentStatus,
+  ProducerSubscriptionPaymentKind,
+  ProducerSubscriptionStatus,
+  RewardTransactionType,
+  UserRole,
+  Prisma,
+} from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { AdminListQueryDto, RewardTransactionsQueryDto } from './dto/admin-list-query.dto';
 
 @Injectable()
 export class AdminService {
@@ -186,6 +197,320 @@ export class AdminService {
       })),
       rewardsTop,
     };
+  }
+
+  async getBusinessOverview(from: string, to: string) {
+    const { start, end } = this.dateRange(from, to);
+    const now = new Date();
+    const [newUsers, newProducers, activeSubscriptions, activeTrials, paymentEvents, statusEvents] =
+      await Promise.all([
+        this.prisma.user.count({ where: { createdAt: { gte: start, lt: end } } }),
+        this.prisma.user.count({
+          where: { role: UserRole.PRODUCER, createdAt: { gte: start, lt: end } },
+        }),
+        this.prisma.producerSubscription.count({
+          where: {
+            user: { role: UserRole.PRODUCER, isActive: true },
+            OR: [
+              { freeAccessEndsAt: { gt: now } },
+              {
+                status: ProducerSubscriptionStatus.TRIAL,
+                trialEndsAt: { gt: now },
+              },
+              {
+                status: ProducerSubscriptionStatus.ACTIVE,
+                OR: [{ currentPeriodEndsAt: null }, { currentPeriodEndsAt: { gt: now } }],
+              },
+            ],
+          },
+        }),
+        this.prisma.producerSubscription.count({
+          where: {
+            status: ProducerSubscriptionStatus.TRIAL,
+            trialEndsAt: { gt: now },
+            user: { role: UserRole.PRODUCER, isActive: true },
+          },
+        }),
+        this.prisma.producerSubscriptionPayment.findMany({
+          where: { createdAt: { gte: start, lt: end } },
+          select: { kind: true, amountCents: true, currency: true },
+        }),
+        this.prisma.auditLog.findMany({
+          where: {
+            action: 'PRODUCER_SUBSCRIPTION_STATUS_CHANGED',
+            createdAt: { gte: start, lt: end },
+          },
+          select: { metadata: true },
+        }),
+      ]);
+    const churnEvents = statusEvents.filter((event) => {
+      const metadata = event.metadata as Prisma.JsonObject | null;
+      return metadata?.nextStatus === 'EXPIRED' || metadata?.nextStatus === 'CANCELLED';
+    });
+    const conversions = paymentEvents.filter(
+      (event) => event.kind === ProducerSubscriptionPaymentKind.TRIAL_CONVERSION,
+    );
+    const renewals = paymentEvents.filter(
+      (event) => event.kind === ProducerSubscriptionPaymentKind.RENEWAL,
+    );
+    const revenueByCurrency = paymentEvents.reduce<Record<string, number>>((totals, event) => {
+      totals[event.currency] = (totals[event.currency] ?? 0) + event.amountCents;
+      return totals;
+    }, {});
+    return {
+      from,
+      to,
+      newUsers,
+      newProducers,
+      activeSubscriptions,
+      activeTrials,
+      trialConversions: conversions.length,
+      renewals: renewals.length,
+      churnedSubscriptions: churnEvents.length,
+      subscriptionPayments: paymentEvents.length,
+      subscriptionRevenue: Object.fromEntries(
+        Object.entries(revenueByCurrency).map(([currency, amountCents]) => [
+          currency,
+          amountCents / 100,
+        ]),
+      ),
+    };
+  }
+
+  async listRewardTransactions(query: RewardTransactionsQueryDto) {
+    const where: Prisma.RewardTransactionWhereInput = {
+      ...(query.type && query.type !== 'all' ? { type: query.type as RewardTransactionType } : {}),
+      ...this.queryDateWhere(query.from, query.to),
+      ...(query.q?.trim()
+        ? {
+            account: {
+              user: {
+                OR: [
+                  { email: { contains: query.q.trim(), mode: 'insensitive' } },
+                  { displayName: { contains: query.q.trim(), mode: 'insensitive' } },
+                  { username: { contains: query.q.trim(), mode: 'insensitive' } },
+                  { referralCode: { contains: query.q.trim(), mode: 'insensitive' } },
+                ],
+              },
+            },
+          }
+        : {}),
+    };
+    const [total, rows, totals] = await this.prisma.$transaction([
+      this.prisma.rewardTransaction.count({ where }),
+      this.prisma.rewardTransaction.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (query.page - 1) * query.pageSize,
+        take: query.pageSize,
+        include: {
+          account: {
+            select: {
+              pointsBalance: true,
+              user: {
+                select: {
+                  id: true,
+                  email: true,
+                  displayName: true,
+                  username: true,
+                  referralCode: true,
+                },
+              },
+            },
+          },
+          order: {
+            select: {
+              id: true,
+              status: true,
+              totalCents: true,
+              currency: true,
+              buyerEmail: true,
+              referralCode: true,
+              createdAt: true,
+            },
+          },
+        },
+      }),
+      this.prisma.rewardTransaction.groupBy({
+        by: ['type'],
+        orderBy: { type: 'asc' },
+        _count: { _all: true },
+        _sum: { pointsDelta: true },
+      }),
+    ]);
+    return {
+      items: rows.map((row) => ({
+        id: row.id,
+        type: row.type,
+        pointsDelta: row.pointsDelta,
+        description: row.description,
+        metadata: row.metadata,
+        createdAt: row.createdAt.toISOString(),
+        producer: { ...row.account.user, pointsBalance: row.account.pointsBalance },
+        order: row.order ? { ...row.order, createdAt: row.order.createdAt.toISOString() } : null,
+      })),
+      summary: totals.map((item) => ({
+        type: item.type,
+        count: typeof item._count === 'object' ? (item._count._all ?? 0) : 0,
+        pointsDelta: item._sum?.pointsDelta ?? 0,
+      })),
+      pagination: {
+        page: query.page,
+        pageSize: query.pageSize,
+        total,
+        totalPages: Math.ceil(total / query.pageSize),
+      },
+    };
+  }
+
+  async adjustRewardPoints(
+    actorId: string,
+    producerId: string,
+    pointsDelta: number,
+    reason: string,
+  ) {
+    const producer = await this.prisma.user.findFirst({
+      where: { id: producerId, role: UserRole.PRODUCER },
+      select: { id: true, displayName: true },
+    });
+    if (!producer) throw new NotFoundException('Productor no encontrado.');
+    if (!Number.isInteger(pointsDelta) || pointsDelta === 0 || Math.abs(pointsDelta) > 1000)
+      throw new BadRequestException('El ajuste debe estar entre -1000 y 1000 puntos.');
+    const account = await this.prisma.rewardAccount.upsert({
+      where: { userId: producerId },
+      create: { userId: producerId },
+      update: {},
+    });
+    return this.prisma.$transaction(async (tx) => {
+      if (pointsDelta < 0) {
+        const updated = await tx.rewardAccount.updateMany({
+          where: { id: account.id, pointsBalance: { gte: Math.abs(pointsDelta) } },
+          data: { pointsBalance: { decrement: Math.abs(pointsDelta) } },
+        });
+        if (updated.count !== 1)
+          throw new BadRequestException(
+            'El productor no tiene puntos suficientes para ese ajuste.',
+          );
+      } else {
+        await tx.rewardAccount.update({
+          where: { id: account.id },
+          data: { pointsBalance: { increment: pointsDelta } },
+        });
+      }
+      const transaction = await tx.rewardTransaction.create({
+        data: {
+          accountId: account.id,
+          pointsDelta,
+          type: RewardTransactionType.ADMIN_ADJUSTMENT,
+          description: reason.trim(),
+          metadata: { actorId, reason: reason.trim() },
+        },
+      });
+      const updatedAccount = await tx.rewardAccount.findUniqueOrThrow({
+        where: { id: account.id },
+        select: { pointsBalance: true },
+      });
+      await tx.auditLog.create({
+        data: {
+          userId: actorId,
+          action: 'REWARD_POINTS_ADJUSTED',
+          entityType: 'REWARD_ACCOUNT',
+          entityId: account.id,
+          metadata: { producerId, producerName: producer.displayName, pointsDelta, reason },
+        },
+      });
+      return {
+        id: transaction.id,
+        producerId,
+        pointsDelta,
+        pointsBalance: updatedAccount.pointsBalance,
+      };
+    });
+  }
+
+  async listAuditLogs(query: AdminListQueryDto) {
+    const search = query.q?.trim().slice(0, 120);
+    const where: Prisma.AuditLogWhereInput = {
+      ...(query.entityType ? { entityType: query.entityType } : {}),
+      ...this.queryDateWhere(query.from, query.to),
+      ...(search
+        ? {
+            OR: [
+              { action: { contains: search, mode: 'insensitive' } },
+              { entityType: { contains: search, mode: 'insensitive' } },
+              { entityId: { contains: search, mode: 'insensitive' } },
+              { user: { is: { displayName: { contains: search, mode: 'insensitive' } } } },
+              { user: { is: { email: { contains: search, mode: 'insensitive' } } } },
+            ],
+          }
+        : {}),
+    };
+    const [total, entries] = await this.prisma.$transaction([
+      this.prisma.auditLog.count({ where }),
+      this.prisma.auditLog.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (query.page - 1) * query.pageSize,
+        take: query.pageSize,
+        include: { user: { select: { id: true, displayName: true, email: true } } },
+      }),
+    ]);
+    return {
+      items: entries.map((entry) => ({ ...entry, createdAt: entry.createdAt.toISOString() })),
+      pagination: {
+        page: query.page,
+        pageSize: query.pageSize,
+        total,
+        totalPages: Math.ceil(total / query.pageSize),
+      },
+    };
+  }
+
+  async listModerationDecisions(query: AdminListQueryDto) {
+    const where: Prisma.AuditLogWhereInput = {
+      entityType: 'BEAT',
+      action: { in: ['BEAT_MODERATION_APPROVED', 'BEAT_MODERATION_REJECTED'] },
+      ...this.queryDateWhere(query.from, query.to),
+    };
+    const [total, entries] = await this.prisma.$transaction([
+      this.prisma.auditLog.count({ where }),
+      this.prisma.auditLog.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (query.page - 1) * query.pageSize,
+        take: query.pageSize,
+        include: { user: { select: { displayName: true, email: true } } },
+      }),
+    ]);
+    return {
+      items: entries.map((entry) => ({ ...entry, createdAt: entry.createdAt.toISOString() })),
+      pagination: {
+        page: query.page,
+        pageSize: query.pageSize,
+        total,
+        totalPages: Math.ceil(total / query.pageSize),
+      },
+    };
+  }
+
+  private queryDateWhere(from?: string, to?: string) {
+    if (!from && !to) return {};
+    const { start, end } = this.dateRange(from, to);
+    return { createdAt: { gte: start, lt: end } };
+  }
+
+  private dateRange(from?: string, to?: string) {
+    const dateOnly = /^\d{4}-\d{2}-\d{2}$/;
+    const start = from
+      ? new Date(dateOnly.test(from) ? `${from}T00:00:00.000Z` : from)
+      : new Date(0);
+    const end = to
+      ? new Date(dateOnly.test(to) ? `${to}T00:00:00.000Z` : to)
+      : new Date(Date.now() + 86400000);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end)
+      throw new BadRequestException('El período de fechas no es válido.');
+    if (to && dateOnly.test(to)) end.setUTCDate(end.getUTCDate() + 1);
+    return { start, end };
   }
 
   async getRewardsLeaderboard() {

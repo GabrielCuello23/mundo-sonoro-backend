@@ -123,6 +123,12 @@ enum ProducerPlan {
   PRO
 }
 
+enum ProducerSubscriptionPaymentKind {
+  TRIAL_CONVERSION
+  RENEWAL
+  PAYMENT
+}
+
 enum NotificationType {
   BEAT_LIKED
   BEAT_PLAYED
@@ -286,6 +292,7 @@ model User {
   mercadopagoConnection        MercadoPagoConnection?
   mercadopagoOAuthStates       MercadoPagoOAuthState[]
   producerSubscription         ProducerSubscription?
+  subscriptionPayments         ProducerSubscriptionPayment[]
   redeemedSubscriptionTickets  ProducerSubscriptionTicket[]
   producerLanding              ProducerLanding?
   notifications                Notification[]
@@ -1383,6 +1390,22 @@ model ProducerSubscription {
   @@index([freeAccessEndsAt])
   @@index([currentPeriodEndsAt])
   @@map("producer_subscriptions")
+}
+
+model ProducerSubscriptionPayment {
+  id                String                           @id @default(uuid()) @db.Uuid
+  userId            String                           @db.Uuid
+  providerPaymentId String                           @unique @db.VarChar(120)
+  plan              ProducerPlan
+  amountCents       Int
+  currency          String                           @default("ARS") @db.VarChar(3)
+  kind              ProducerSubscriptionPaymentKind
+  createdAt         DateTime                         @default(now())
+  user              User                             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([createdAt, kind])
+  @@index([userId, createdAt])
+  @@map("producer_subscription_payments")
 }
 
 model ProducerSubscriptionTicket {

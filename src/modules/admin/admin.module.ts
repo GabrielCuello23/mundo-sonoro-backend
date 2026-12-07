@@ -6,14 +6,17 @@ import { AdminService } from './admin.service';
 import { ProducerDashboardController } from './producer-dashboard.controller';
 import { OperationsController } from './operations.controller';
 import { BuyerDashboardController } from './buyer-dashboard.controller';
+import { SuperadminController } from './superadmin.controller';
+import { CatalogModule } from '../catalog/catalog.module';
 
 @Module({
-  imports: [ConfigModule, IdentityModule],
+  imports: [ConfigModule, IdentityModule, CatalogModule],
   controllers: [
     AdminController,
     ProducerDashboardController,
     OperationsController,
     BuyerDashboardController,
+    SuperadminController,
   ],
   providers: [AdminService],
   exports: [AdminService],

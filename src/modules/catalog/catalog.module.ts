@@ -15,5 +15,6 @@ import { NotificationsModule } from '../notifications/notifications.module';
   imports: [ConfigModule, IdentityModule, FilesModule, SubscriptionsModule, NotificationsModule],
   controllers: [CatalogController, PublicProducerController, PublicCatalogController],
   providers: [CatalogService],
+  exports: [CatalogService],
 })
 export class CatalogModule {}
