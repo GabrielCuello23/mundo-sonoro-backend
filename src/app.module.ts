@@ -30,6 +30,7 @@ import { RedisRateLimitService } from './common/services/redis-rate-limit.servic
 import { RetentionCleanupService } from './common/services/retention-cleanup.service';
 import { MembershipsModule } from './modules/memberships/memberships.module';
 import { AssistantModule } from './modules/assistant/assistant.module';
+import { LandingRecommendationsModule } from './modules/landing-recommendations/landing-recommendations.module';
 
 @Module({
   imports: [
@@ -60,6 +61,7 @@ import { AssistantModule } from './modules/assistant/assistant.module';
     ProductsModule,
     MembershipsModule,
     AssistantModule,
+    LandingRecommendationsModule,
   ],
   providers: [
     RedisRateLimitService,
