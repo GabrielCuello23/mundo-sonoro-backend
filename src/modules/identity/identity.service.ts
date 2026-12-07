@@ -728,7 +728,7 @@ export class IdentityService {
         to: [email],
         subject: `Tu descarga gratuita: ${beatTitle}`,
         text: `Hola ${name}, descargá tu beat "${beatTitle}" desde este enlace: ${downloadUrl}`,
-        html: `<p>Hola ${safeName},</p><p>Tu descarga gratuita de <strong>${safeTitle}</strong> está lista.</p><p><a href="${safeUrl}">Descargar beat</a></p>`,
+        html: `<div style="margin:0;background:#f4f6ee;padding:32px 16px;font-family:Arial,Helvetica,sans-serif;color:#171b11"><div style="max-width:560px;margin:0 auto;overflow:hidden;border:1px solid #e1e6d3;border-radius:16px;background:#fff"><div style="padding:22px 28px;background:#0b0d0b;color:#fff;font-size:20px;font-weight:700">Mundo Sonoro</div><div style="padding:32px 28px"><p style="margin:0 0 8px;color:#626a57">Hola ${safeName},</p><h1 style="margin:0 0 16px;font-size:24px">Tu descarga gratuita está lista</h1><p style="margin:0 0 24px;line-height:1.6">Descargá <strong>${safeTitle}</strong> desde el siguiente botón:</p><a href="${safeUrl}" style="display:inline-block;border-radius:999px;background:#d8fa6d;padding:14px 24px;color:#0b0d0b;font-weight:700;text-decoration:none">Descargar beat</a></div><div style="padding:18px 28px;border-top:1px solid #e1e6d3;background:#f5f7ef;color:#737969;font-size:12px">Este es un email automático de Mundo Sonoro.</div></div></div>`,
       }),
     });
     if (!response.ok) {
@@ -764,7 +764,7 @@ export class IdentityService {
           to: [email],
           subject,
           text: `Hola ${recipientName},\n\n${message}\n\nBeat: ${beatTitle}\n\nVer la oferta: ${offerUrl}`,
-          html: `<div style="margin:0;background:#f4f7fb;padding:32px 16px;font-family:Arial,Helvetica,sans-serif;color:#172033"><div style="max-width:560px;margin:0 auto;overflow:hidden;border:1px solid #e2e8f0;border-radius:16px;background:#fff"><div style="padding:22px 28px;background:#0b0d0b;color:#fff;font-size:20px;font-weight:700">Mundo Sonoro</div><div style="padding:32px 28px"><p style="margin:0 0 8px;color:#64748b">Hola ${safeName},</p><h1 style="margin:0 0 16px;font-size:24px">${safeTitle}</h1><p style="margin:0 0 24px;line-height:1.6">${safeMessage}</p><a href="${safeUrl}" style="display:inline-block;border-radius:999px;background:#d8fa6d;padding:14px 24px;color:#0b0d0b;font-weight:700;text-decoration:none">Ver oferta</a></div></div></div>`,
+          html: `<div style="margin:0;background:#f4f6ee;padding:32px 16px;font-family:Arial,Helvetica,sans-serif;color:#171b11"><div style="max-width:560px;margin:0 auto;overflow:hidden;border:1px solid #e1e6d3;border-radius:16px;background:#fff"><div style="padding:22px 28px;background:#0b0d0b;color:#fff;font-size:20px;font-weight:700">Mundo Sonoro</div><div style="padding:32px 28px"><p style="margin:0 0 8px;color:#626a57">Hola ${safeName},</p><h1 style="margin:0 0 16px;font-size:24px">${safeTitle}</h1><p style="margin:0 0 24px;line-height:1.6">${safeMessage}</p><a href="${safeUrl}" style="display:inline-block;border-radius:999px;background:#d8fa6d;padding:14px 24px;color:#0b0d0b;font-weight:700;text-decoration:none">Ver oferta</a></div></div></div>`,
         }),
       });
       if (!response.ok) this.logger.warn(`Resend rechazó un email de oferta: ${response.status}`);
