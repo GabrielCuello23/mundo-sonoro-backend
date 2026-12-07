@@ -8,6 +8,9 @@ import { OperationsController } from './operations.controller';
 import { BuyerDashboardController } from './buyer-dashboard.controller';
 import { SuperadminController } from './superadmin.controller';
 import { CatalogModule } from '../catalog/catalog.module';
+import { ProducerProspectsController } from './producer-prospects.controller';
+import { ProducerProspectsService } from './producer-prospects.service';
+import { ProducerProspectBeatCheckService } from './producer-prospect-beat-check.service';
 
 @Module({
   imports: [ConfigModule, IdentityModule, CatalogModule],
@@ -17,8 +20,9 @@ import { CatalogModule } from '../catalog/catalog.module';
     OperationsController,
     BuyerDashboardController,
     SuperadminController,
+    ProducerProspectsController,
   ],
-  providers: [AdminService],
+  providers: [AdminService, ProducerProspectsService, ProducerProspectBeatCheckService],
   exports: [AdminService],
 })
 export class AdminModule {}

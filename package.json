@@ -32,7 +32,8 @@
     "db:promote-superadmin": "ts-node scripts/promote-superadmin.ts",
     "db:studio": "prisma studio",
     "db:format": "prisma format",
-    "db:validate": "prisma validate"
+    "db:validate": "prisma validate",
+    "db:import-youtube-prospects": "ts-node scripts/import-youtube-prospects.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1169.0",

@@ -9,7 +9,7 @@ export default () => ({
       .split(',')
       .map((origin) => origin.trim())
       .filter(Boolean),
-    corsStoreDomain: process.env.CORS_STORE_DOMAIN,
+    corsStoreDomain: process.env.CORS_STORE_DOMAIN ?? 'mundosonoro.com',
     trustProxy: process.env.TRUST_PROXY === 'true',
   },
   database: {

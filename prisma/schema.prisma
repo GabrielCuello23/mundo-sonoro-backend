@@ -267,6 +267,15 @@ enum MembershipContentType {
   POST
 }
 
+enum ProducerProspectStatus {
+  PENDING_REVIEW
+  REVIEWING
+  NO_CONTACT_DATA
+  IN_NEGOTIATION
+  REJECTED
+  NO_RESPONSE
+}
+
 model User {
   id                           String                         @id @default(uuid()) @db.Uuid
   email                        String                         @unique @db.VarChar(320)
@@ -337,6 +346,48 @@ model User {
 
   @@index([role])
   @@map("users")
+}
+
+model ProducerProspect {
+  id                   String                  @id @default(uuid()) @db.Uuid
+  sourceKey            String                  @unique @db.VarChar(180)
+  name                 String?                 @db.VarChar(180)
+  youtubeChannelUrl    String?                 @db.VarChar(500)
+  youtubeHandle        String?                 @db.VarChar(120)
+  latestVideoTitle     String?                 @db.VarChar(300)
+  latestVideoSourceUrl String?                 @db.VarChar(1000)
+  latestBeatVideoId    String?                 @db.VarChar(20)
+  latestBeatPublishedAt DateTime?
+  lastBeatCheckedAt    DateTime?
+  emails               String[]                @default([])
+  phoneNumbers         String[]                @default([])
+  socialLinks          Json?
+  websiteUrl           String?                 @db.VarChar(500)
+  notes                String?                 @db.VarChar(4000)
+  status               ProducerProspectStatus  @default(PENDING_REVIEW)
+  statusChangedAt      DateTime                @default(now())
+  createdAt            DateTime                @default(now())
+  updatedAt            DateTime                @updatedAt
+  videos               ProducerProspectVideo[]
+
+  @@index([status, statusChangedAt])
+  @@index([name])
+  @@map("producer_prospects")
+}
+
+model ProducerProspectVideo {
+  id                String           @id @default(uuid()) @db.Uuid
+  sourceRow         Int              @unique
+  prospectId        String           @db.Uuid
+  title             String           @db.VarChar(300)
+  sourceUrl         String           @db.VarChar(1000)
+  publishedAgeLabel String?          @db.VarChar(80)
+  createdAt         DateTime         @default(now())
+  prospect          ProducerProspect @relation(fields: [prospectId], references: [id], onDelete: Cascade)
+
+  @@index([prospectId, createdAt])
+  @@index([sourceUrl])
+  @@map("producer_prospect_videos")
 }
 
 model LegalConsent {

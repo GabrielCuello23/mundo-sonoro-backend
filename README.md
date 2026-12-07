@@ -2,7 +2,7 @@
 
 API principal de Mundo Sonoro: un monolito modular construido con Node.js, TypeScript, NestJS y Express.
 
-La estructura está pensada para el MVP del marketplace musical multi-tenant. Los módulos mantienen sus responsabilidades separadas y pueden evolucionar hacia workers o servicios independientes sin mezclar reglas de negocio con infraestructura.
+La API da servicio al marketplace multi-tenant y sus herramientas de administración. Los módulos mantienen sus responsabilidades separadas y pueden evolucionar hacia workers o servicios independientes sin mezclar reglas de negocio con infraestructura. Revisado el 7 de diciembre de 2026; las migraciones Prisma y los controladores son la referencia para los cambios posteriores.
 
 ## Stack
 
@@ -105,12 +105,24 @@ src/
 ├── database/            # Prisma y acceso a PostgreSQL
 ├── modules/             # límites funcionales del dominio
 │   ├── admin/
+│   ├── assistant/
 │   ├── catalog/
 │   ├── files/
 │   ├── health/
 │   ├── identity/
+│   ├── landing-recommendations/
+│   ├── memberships/
+│   ├── notifications/
+│   ├── offers/
 │   ├── orders/
 │   ├── payments/
+│   ├── playlists/
+│   ├── products/
+│   ├── purchases/
+│   ├── rankings/
+│   ├── rewards/
+│   ├── settings/
+│   ├── subscriptions/
 │   ├── tenants/
 │   └── users/
 ├── app.module.ts
@@ -124,17 +136,17 @@ test/
 ## Criterios de arquitectura
 
 - **Monolito modular:** cada módulo posee su controller, service y module; las reglas de negocio no se colocan en `main.ts` ni en infraestructura.
-- **Multi-tenancy desde el inicio:** las entidades de tienda incluyen `tenantId` y el aislamiento debe resolverse en una capa de contexto centralizada antes de sumar más endpoints.
+- **Multi-tenancy:** existen tenants, tiendas y rutas por productor. Antes de ampliar una ruta, verificar que el acceso al recurso esté limitado al propietario/tenant en su service y guard; no asumir que la presencia de `tenantId` por sí sola garantiza aislamiento.
 - **API versionada:** todos los endpoints públicos parten de `/api/v1`.
 - **Validación estricta:** DTOs con `class-validator`, transformación habilitada y rechazo de propiedades desconocidas.
 - **Persistencia explícita:** PostgreSQL es la fuente de verdad; Redis queda reservado para cache y trabajos reintentables.
 - **Seguridad por defecto:** Helmet, CORS configurable, límites de payload y documentación separada del tráfico de negocio.
 - **Datos sensibles fuera del repositorio:** usar `.env` local y secretos del entorno en staging/producción.
 
-## Próximos incrementos sugeridos
+## Límites y trabajo pendiente observado
 
-1. Agregar sesiones revocables y guards de autorización por rol/permisos.
-2. Completar el contexto de tenant a partir de subdominio, dominio propio o sesión.
-3. Agregar migraciones de catálogo, licencias, órdenes y descargas.
-4. Separar más workers BullMQ para audio, imágenes, emails y webhooks.
-5. Añadir adaptadores de Mercado Pago y Stripe detrás de una interfaz común.
+- La aplicación tiene sesiones revocables, guards globales, rate limits, CSRF, OAuth con Google y roles; revisar estas reglas al crear nuevos controladores.
+- El checkout funciona por productor. El split 1:N entre productores/colaboradores y un adaptador Stripe no forman parte del flujo actual.
+- ClamAV y BullMQ procesan escaneos de archivos. La generación de previews de audio e imágenes y la entrega por CDN todavía requieren completar y validar su flujo operativo.
+- Las membresías tienen modelo y endpoints de planes/contenidos; confirmar el estado de cobros recurrentes y gestión de suscripciones antes de presentarlas como un flujo de pago completo.
+- En producción, consultar las migraciones Prisma pendientes/aplicadas y desplegarlas con `prisma migrate deploy`; no inferir el estado de la base solamente por el schema local.
