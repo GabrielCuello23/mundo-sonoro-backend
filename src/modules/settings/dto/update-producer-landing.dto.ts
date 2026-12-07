@@ -25,6 +25,10 @@ export const LANDING_BLOCK_TYPES = [
   'stats',
   'cta',
   'spacer',
+  'video',
+  'services',
+  'contact',
+  'licenseInfo',
 ] as const;
 
 export class LandingBlockDto {
