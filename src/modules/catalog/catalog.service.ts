@@ -627,6 +627,26 @@ export class CatalogService {
     };
   }
 
+  async isEnabledLandingDomain(domain: string): Promise<boolean> {
+    const normalizedDomain = domain?.trim().toLowerCase();
+    const suffix = '.mundosonoro.com';
+    if (!normalizedDomain?.endsWith(suffix)) return false;
+
+    const handle = normalizedDomain.slice(0, -suffix.length);
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(handle)) return false;
+
+    const producer = await this.prisma.user.findFirst({
+      where: {
+        username: handle,
+        role: 'PRODUCER',
+        isActive: true,
+        producerLanding: { is: { enabled: true } },
+      },
+      select: { id: true },
+    });
+    return Boolean(producer);
+  }
+
   private publicLanding(producer: {
     producerLanding: {
       enabled: boolean;

@@ -140,6 +140,15 @@ export class PublicProducerController {
   }
 
   @Public()
+  @Get('landing-domain/authorize')
+  async authorizeLandingDomain(@Query('domain') domain: string) {
+    if (typeof domain !== 'string' || !(await this.catalog.isEnabledLandingDomain(domain))) {
+      throw new UnauthorizedException('Dominio de landing no habilitado.');
+    }
+    return { authorized: true };
+  }
+
+  @Public()
   @Get(':handle')
   getStore(@Param('handle') handle: string) {
     return this.catalog.getPublicProducer(handle);
