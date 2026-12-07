@@ -481,88 +481,112 @@ export class PaymentsService {
         ];
       }),
     );
-    const order = await this.prisma.order.create({
-      data: {
-        id: orderId,
-        buyerId: buyerId ?? undefined,
-        buyerEmail: dto.buyerEmail.trim().toLowerCase(),
-        currency: this.config.get<string>('mercadopago.currencyId') ?? 'ARS',
-        subtotalCents: baseAmountCents,
-        discountCents: promotion.discountCents,
-        totalCents,
-        couponId: promotion.couponId,
-        bundleId,
-        referralCode: referral?.code,
-        referralProducerId: referral?.producerId,
-        offerId,
-        externalReference,
-        idempotencyKey: normalizedIdempotencyKey,
-        guestAccessTokenHash: purchaseAccessToken
-          ? this.hashPurchaseAccessToken(purchaseAccessToken)
-          : undefined,
-        receiptLanguage: dto.language ?? 'es',
-        items: {
-          create: lines.map((line, index) => {
-            const acceptedAt = new Date();
-            const content = this.contractContent(
-              { ...line, priceCents: allocatedPrices[index] },
-              dto.buyerEmail,
-              this.config.get<string>('mercadopago.currencyId') ?? 'ARS',
-              dto.installments,
-              acceptedAt,
-            );
-            return {
-              beatId: line.beatId,
-              licenseId: line.licenseId,
-              producerId: ownerId,
-              title: line.title,
-              licenseName: line.licenseName,
-              priceCents: allocatedPrices[index],
-              deliveryFormat: line.deliveryFormat,
-              maxStreams: line.maxStreams,
-              maxDownloads: line.maxDownloads,
-              maxVideos: line.maxVideos,
-              commercialUse: line.commercialUse,
-              exclusive: line.exclusive,
-              includesStems: line.includesStems,
-              requiresCredit: line.requiresCredit,
-              licenseTermsSnapshot: line.terms,
-              licenseVersion: line.licenseVersion,
-              contractVersionSnapshot: line.contractVersion,
-              contract: {
-                create: {
-                  status: PurchaseContractStatus.PENDING,
-                  version: line.licenseVersion,
-                  licenseVersion: line.licenseVersion,
-                  contractVersion: line.contractVersion,
-                  installments: dto.installments,
-                  acceptedAt,
-                  content,
-                  contentHash: this.contractHash(content),
+    const order = await this.prisma.$transaction(async (transaction) => {
+      if (promotion.couponId && promotion.maxRedemptions !== null) {
+        const reservation = await transaction.coupon.updateMany({
+          where: {
+            id: promotion.couponId,
+            active: true,
+            maxRedemptions: promotion.maxRedemptions,
+            usedCount: { lt: promotion.maxRedemptions },
+            AND: [
+              { OR: [{ startsAt: null }, { startsAt: { lte: now } }] },
+              { OR: [{ expiresAt: null }, { expiresAt: { gte: now } }] },
+            ],
+          },
+          data: { usedCount: { increment: 1 } },
+        });
+        if (reservation.count !== 1)
+          throw new BadRequestException('El cupón alcanzó su límite de usos.');
+      }
+
+      return transaction.order.create({
+        data: {
+          id: orderId,
+          buyerId: buyerId ?? undefined,
+          buyerEmail: dto.buyerEmail.trim().toLowerCase(),
+          currency: this.config.get<string>('mercadopago.currencyId') ?? 'ARS',
+          subtotalCents: baseAmountCents,
+          discountCents: promotion.discountCents,
+          totalCents,
+          couponId: promotion.couponId,
+          couponRedemptionReserved: Boolean(
+            promotion.couponId && promotion.maxRedemptions !== null,
+          ),
+          couponRedemptionCounted: Boolean(promotion.couponId && promotion.maxRedemptions !== null),
+          bundleId,
+          referralCode: referral?.code,
+          referralProducerId: referral?.producerId,
+          offerId,
+          externalReference,
+          idempotencyKey: normalizedIdempotencyKey,
+          guestAccessTokenHash: purchaseAccessToken
+            ? this.hashPurchaseAccessToken(purchaseAccessToken)
+            : undefined,
+          receiptLanguage: dto.language ?? 'es',
+          items: {
+            create: lines.map((line, index) => {
+              const acceptedAt = new Date();
+              const content = this.contractContent(
+                { ...line, priceCents: allocatedPrices[index] },
+                dto.buyerEmail,
+                this.config.get<string>('mercadopago.currencyId') ?? 'ARS',
+                dto.installments,
+                acceptedAt,
+              );
+              return {
+                beatId: line.beatId,
+                licenseId: line.licenseId,
+                producerId: ownerId,
+                title: line.title,
+                licenseName: line.licenseName,
+                priceCents: allocatedPrices[index],
+                deliveryFormat: line.deliveryFormat,
+                maxStreams: line.maxStreams,
+                maxDownloads: line.maxDownloads,
+                maxVideos: line.maxVideos,
+                commercialUse: line.commercialUse,
+                exclusive: line.exclusive,
+                includesStems: line.includesStems,
+                requiresCredit: line.requiresCredit,
+                licenseTermsSnapshot: line.terms,
+                licenseVersion: line.licenseVersion,
+                contractVersionSnapshot: line.contractVersion,
+                contract: {
+                  create: {
+                    status: PurchaseContractStatus.PENDING,
+                    version: line.licenseVersion,
+                    licenseVersion: line.licenseVersion,
+                    contractVersion: line.contractVersion,
+                    installments: dto.installments,
+                    acceptedAt,
+                    content,
+                    contentHash: this.contractHash(content),
+                  },
                 },
-              },
-              deliveryFiles: {
-                create: (deliveryFilesByBeat.get(line.beatId) ?? [])
-                  .filter((file) => file.role !== 'STEMS' || line.includesStems)
-                  .map((file) => ({
-                    assetId: file.asset.id,
-                    role: file.role,
-                    label: file.label,
-                    originalName: file.asset.originalName,
-                  })),
-              },
-            };
-          }),
-        },
-        payments: {
-          create: {
-            provider: PaymentProvider.MERCADO_PAGO,
-            amountCents: totalCents,
-            marketplaceFeeCents,
+                deliveryFiles: {
+                  create: (deliveryFilesByBeat.get(line.beatId) ?? [])
+                    .filter((file) => file.role !== 'STEMS' || line.includesStems)
+                    .map((file) => ({
+                      assetId: file.asset.id,
+                      role: file.role,
+                      label: file.label,
+                      originalName: file.asset.originalName,
+                    })),
+                },
+              };
+            }),
+          },
+          payments: {
+            create: {
+              provider: PaymentProvider.MERCADO_PAGO,
+              amountCents: totalCents,
+              marketplaceFeeCents,
+            },
           },
         },
-      },
-      include: { payments: true },
+        include: { payments: true },
+      });
     });
     const localPayment = order.payments[0];
 
@@ -595,8 +619,8 @@ export class PaymentsService {
 
       const paymentStatus = this.mapPaymentStatus(response.status);
       const orderStatus = this.mapOrderStatus(paymentStatus);
-      await this.prisma.$transaction([
-        this.prisma.payment.update({
+      await this.prisma.$transaction(async (transaction) => {
+        await transaction.payment.update({
           where: { id: localPayment.id },
           data: {
             providerPaymentId: response.id?.toString(),
@@ -604,15 +628,13 @@ export class PaymentsService {
             statusDetail: response.status_detail ?? null,
             raw: this.jsonValue(response),
           },
-        }),
-        this.prisma.order.update({ where: { id: order.id }, data: { status: orderStatus } }),
-      ]);
-
-      if (paymentStatus === PaymentStatus.APPROVED && promotion.couponId)
-        await this.prisma.coupon.update({
-          where: { id: promotion.couponId },
-          data: { usedCount: { increment: 1 } },
         });
+        await transaction.order.update({
+          where: { id: order.id },
+          data: { status: orderStatus },
+        });
+        await this.settleCouponRedemption(transaction, order.id, paymentStatus);
+      });
       if (paymentStatus === PaymentStatus.APPROVED) {
         await this.activateContracts(order.id);
         await this.lockExclusivePurchases(order.id);
@@ -630,16 +652,17 @@ export class PaymentsService {
         ...(purchaseAccessToken ? { purchaseAccessToken } : {}),
       };
     } catch (error) {
-      await this.prisma.$transaction([
-        this.prisma.payment.update({
+      await this.prisma.$transaction(async (transaction) => {
+        await transaction.payment.update({
           where: { id: localPayment.id },
           data: { status: PaymentStatus.REJECTED, statusDetail: 'provider_error' },
-        }),
-        this.prisma.order.update({
+        });
+        await transaction.order.update({
           where: { id: order.id },
           data: { status: OrderStatus.REJECTED },
-        }),
-      ]);
+        });
+        await this.settleCouponRedemption(transaction, order.id, PaymentStatus.REJECTED);
+      });
       if (error instanceof BadRequestException) throw error;
       throw new BadRequestException('Mercado Pago no pudo procesar el pago.');
     }
@@ -827,6 +850,8 @@ export class PaymentsService {
       if (existing) {
         if (existing.buyerId && existing.buyerId !== buyerId)
           throw new ForbiddenException('La clave de idempotencia pertenece a otra cuenta.');
+        if (existing.id !== order.id)
+          throw new BadRequestException('La clave de idempotencia pertenece a otro pedido.');
         return {
           serviceOrderId: existing.id,
           paymentId: existing.providerPaymentId,
@@ -834,6 +859,26 @@ export class PaymentsService {
           totalCents: existing.agreedPriceCents,
         };
       }
+    }
+    if (order.paymentStatus === PaymentStatus.APPROVED) {
+      return {
+        serviceOrderId: order.id,
+        paymentId: order.providerPaymentId,
+        status: 'approved',
+        totalCents: order.agreedPriceCents,
+      };
+    }
+    if (
+      (order.paymentStatus === PaymentStatus.PENDING ||
+        order.paymentStatus === PaymentStatus.IN_PROCESS) &&
+      order.providerPaymentId
+    ) {
+      return {
+        serviceOrderId: order.id,
+        paymentId: order.providerPaymentId,
+        status: order.paymentStatus.toLowerCase(),
+        totalCents: order.agreedPriceCents,
+      };
     }
     const sellerAccessToken = await this.mercadoPagoAccessToken(order.producerId);
     if (idempotencyKey)
@@ -1420,25 +1465,21 @@ export class PaymentsService {
 
     const paymentStatus = this.mapPaymentStatus(response.status);
     const wasAlreadyPaid = order.status === OrderStatus.PAID;
-    await this.prisma.$transaction([
-      this.prisma.payment.update({
+    await this.prisma.$transaction(async (transaction) => {
+      await transaction.payment.update({
         where: { id: localPayment.id },
         data: {
           status: paymentStatus,
           statusDetail: response.status_detail ?? null,
           raw: this.jsonValue(response),
         },
-      }),
-      this.prisma.order.update({
+      });
+      await transaction.order.update({
         where: { id: order.id },
         data: { status: this.mapOrderStatus(paymentStatus) },
-      }),
-    ]);
-    if (paymentStatus === PaymentStatus.APPROVED && !wasAlreadyPaid && order.couponId)
-      await this.prisma.coupon.update({
-        where: { id: order.couponId },
-        data: { usedCount: { increment: 1 } },
       });
+      await this.settleCouponRedemption(transaction, order.id, paymentStatus);
+    });
     if (paymentStatus === PaymentStatus.APPROVED) {
       await this.activateContracts(order.id);
       await this.lockExclusivePurchases(order.id);
@@ -1487,7 +1528,7 @@ export class PaymentsService {
     amountCents: number,
     beatIds: string[],
   ) {
-    if (!code?.trim()) return { couponId: undefined, discountCents: 0 };
+    if (!code?.trim()) return { couponId: undefined, discountCents: 0, maxRedemptions: null };
     const coupon = await this.prisma.coupon.findUnique({
       where: { ownerId_code: { ownerId, code: code.trim().toUpperCase() } },
       include: { beats: { select: { beatId: true } } },
@@ -1515,7 +1556,60 @@ export class PaymentsService {
       coupon.discountType === DiscountType.PERCENTAGE
         ? Math.min(amountCents, Math.round((amountCents * coupon.discountValue) / 100))
         : Math.min(amountCents, coupon.discountValue);
-    return { couponId: coupon.id, discountCents };
+    return { couponId: coupon.id, discountCents, maxRedemptions: coupon.maxRedemptions };
+  }
+
+  private async settleCouponRedemption(
+    transaction: Prisma.TransactionClient,
+    orderId: string,
+    paymentStatus: PaymentStatus,
+  ): Promise<void> {
+    if (paymentStatus === PaymentStatus.PENDING || paymentStatus === PaymentStatus.IN_PROCESS)
+      return;
+
+    const order = await transaction.order.findUnique({
+      where: { id: orderId },
+      select: {
+        couponId: true,
+        couponRedemptionReserved: true,
+        couponRedemptionCounted: true,
+      },
+    });
+    if (!order?.couponId) return;
+
+    if (paymentStatus === PaymentStatus.REJECTED || paymentStatus === PaymentStatus.CANCELLED) {
+      if (!order.couponRedemptionReserved) return;
+      const released = await transaction.order.updateMany({
+        where: { id: orderId, couponRedemptionReserved: true },
+        data: { couponRedemptionReserved: false, couponRedemptionCounted: false },
+      });
+      if (released.count === 1) {
+        await transaction.coupon.updateMany({
+          where: { id: order.couponId, usedCount: { gt: 0 } },
+          data: { usedCount: { decrement: 1 } },
+        });
+      }
+      return;
+    }
+
+    if (order.couponRedemptionReserved) {
+      await transaction.order.updateMany({
+        where: { id: orderId, couponRedemptionReserved: true },
+        data: { couponRedemptionReserved: false },
+      });
+    }
+    if (!order.couponRedemptionCounted) {
+      const counted = await transaction.order.updateMany({
+        where: { id: orderId, couponRedemptionCounted: false },
+        data: { couponRedemptionCounted: true },
+      });
+      if (counted.count === 1) {
+        await transaction.coupon.update({
+          where: { id: order.couponId },
+          data: { usedCount: { increment: 1 } },
+        });
+      }
+    }
   }
 
   private async resolveReferralCode(

@@ -1142,6 +1142,8 @@ model Order {
   subtotalCents        Int                 @default(0)
   discountCents        Int                 @default(0)
   couponId             String?             @db.Uuid
+  couponRedemptionReserved Boolean @default(false)
+  couponRedemptionCounted Boolean @default(false)
   bundleId             String?             @db.Uuid
   referralCode         String?             @db.VarChar(32)
   referralProducerId   String?             @db.Uuid
