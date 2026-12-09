@@ -9,7 +9,7 @@ import { json, urlencoded } from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
-import { RequestIdInterceptor } from './common/interceptors/request-id.interceptor';
+import { httpMetrics } from './common/observability/http-metrics.middleware';
 import { isAllowedOrigin } from './common/security/origin.util';
 
 async function bootstrap(): Promise<void> {
@@ -26,6 +26,7 @@ async function bootstrap(): Promise<void> {
     .replace(/\/$/, '');
   app.set('trust proxy', configService.get<boolean>('app.trustProxy') === true);
 
+  app.use(httpMetrics);
   app.use(helmet({ referrerPolicy: { policy: 'no-referrer' } }));
   app.use(compression());
   app.use(cookieParser());
@@ -48,7 +49,6 @@ async function bootstrap(): Promise<void> {
     }),
   );
   app.useGlobalFilters(new HttpExceptionFilter());
-  app.useGlobalInterceptors(new RequestIdInterceptor());
 
   if (configService.get<string>('app.nodeEnv') !== 'production') {
     const swaggerConfig = new DocumentBuilder()

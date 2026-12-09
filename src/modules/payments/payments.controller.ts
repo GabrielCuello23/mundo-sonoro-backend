@@ -35,7 +35,7 @@ export class PaymentsController {
     return response.redirect(url);
   }
 
-  @Public()
+  @Public({ session: false })
   @Get('mercadopago/oauth/callback')
   async mercadoPagoCallback(
     @Query('code') code: string | undefined,
@@ -67,7 +67,7 @@ export class PaymentsController {
     return { connected: false };
   }
 
-  @Public()
+  @Public({ session: false })
   @Post('mercadopago/quote')
   quoteMercadoPagoPayment(@Body() dto: QuotePaymentDto) {
     return this.payments.quoteMercadoPagoPayment(dto);
@@ -118,7 +118,7 @@ export class PaymentsController {
     return this.payments.syncSubscriptionOrder(request.user!.id, orderId);
   }
 
-  @Public()
+  @Public({ session: false })
   @Post('mercadopago/webhook')
   async processMercadoPagoWebhook(
     @Body() body: Record<string, unknown>,

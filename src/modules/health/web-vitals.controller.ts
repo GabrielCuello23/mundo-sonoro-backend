@@ -6,7 +6,7 @@ import { WebVitalsDto } from './web-vitals.dto';
 export class WebVitalsController {
   private readonly logger = new Logger(WebVitalsController.name);
 
-  @Public()
+  @Public({ session: false })
   @Post('web-vitals')
   report(@Body() metric: WebVitalsDto): { accepted: true } {
     this.logger.log(

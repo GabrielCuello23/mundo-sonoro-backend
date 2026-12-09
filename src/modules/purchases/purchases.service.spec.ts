@@ -12,7 +12,7 @@ describe('PurchasesService downloads', () => {
     },
     digitalProductPurchase: { updateMany: jest.fn() },
     $transaction: jest.fn(),
-    beatEvent: { create: jest.fn() },
+    beatEvent: { createMany: jest.fn() },
     user: { findUnique: jest.fn() },
   };
   const files = { withUrl: jest.fn() };
@@ -146,7 +146,7 @@ describe('PurchasesService downloads', () => {
 
     expect(prisma.order.findFirst).not.toHaveBeenCalled();
     expect(files.withUrl).not.toHaveBeenCalled();
-    expect(prisma.beatEvent.create).not.toHaveBeenCalled();
+    expect(prisma.beatEvent.createMany).not.toHaveBeenCalled();
   });
 
   it('returns the master and only files allowed by the purchased license', async () => {
@@ -193,6 +193,7 @@ describe('PurchasesService downloads', () => {
       BeatFileRole.LICENSE,
     ]);
     expect(files.withUrl).not.toHaveBeenCalledWith(stems);
-    expect(prisma.beatEvent.create).toHaveBeenCalledTimes(3);
+    expect(prisma.beatEvent.createMany).toHaveBeenCalledTimes(1);
+    expect(prisma.beatEvent.createMany.mock.calls[0][0].data).toHaveLength(3);
   });
 });

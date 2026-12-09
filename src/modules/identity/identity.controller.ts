@@ -21,7 +21,7 @@ export class IdentityController {
     private readonly config: ConfigService,
   ) {}
 
-  @Public()
+  @Public({ session: false })
   @Post('register')
   async register(
     @Body() dto: RegisterDto,
@@ -33,7 +33,7 @@ export class IdentityController {
     return { user: result.user };
   }
 
-  @Public()
+  @Public({ session: false })
   @Post('login/password')
   @HttpCode(HttpStatus.OK)
   async loginWithPassword(
@@ -47,7 +47,7 @@ export class IdentityController {
     return { user: result.user };
   }
 
-  @Public()
+  @Public({ session: false })
   @Post('login/admin-mfa')
   @HttpCode(HttpStatus.OK)
   async verifyAdminMfa(
@@ -65,7 +65,7 @@ export class IdentityController {
     return this.identity.passwordStatus(request.user!.id);
   }
 
-  @Public()
+  @Public({ session: false })
   @Post('login/password/reset')
   @HttpCode(HttpStatus.OK)
   async resetPassword(
@@ -94,14 +94,14 @@ export class IdentityController {
     return { user: result.user };
   }
 
-  @Public()
+  @Public({ session: false })
   @Post('login/code/request')
   @HttpCode(HttpStatus.OK)
   requestLoginCode(@Body() dto: EmailCodeRequestDto, @Req() request: Request) {
     return this.identity.requestLoginCode(dto, this.sessionContext(request).ipAddress);
   }
 
-  @Public()
+  @Public({ session: false })
   @Post('login/code/verify')
   @HttpCode(HttpStatus.OK)
   async verifyLoginCode(
@@ -136,7 +136,7 @@ export class IdentityController {
     return { user: result.user };
   }
 
-  @Public()
+  @Public({ session: false })
   @Get('google')
   async loginWithGoogle(@Res() response: Response) {
     const authorization = await this.identity.createGoogleAuthorization();
@@ -150,7 +150,7 @@ export class IdentityController {
     response.redirect(authorization.url);
   }
 
-  @Public()
+  @Public({ session: false })
   @Get('google/callback')
   async googleCallback(
     @Query('code') code: string | undefined,
@@ -184,9 +184,8 @@ export class IdentityController {
   }
 
   @Get('me')
-  async me(@Req() request: Request) {
-    const token = request.cookies?.[this.cookieName()];
-    return { user: await this.identity.userFromToken(token ?? '') };
+  async me(@Req() request: AuthenticatedRequest) {
+    return { user: await this.identity.profileForSession(request.user!) };
   }
 
   @Post('logout')

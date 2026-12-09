@@ -11,9 +11,7 @@ import {
   Req,
   UnauthorizedException,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import { Request } from 'express';
-import { IdentityService } from '../identity/identity.service';
+import type { AuthenticatedRequest } from '../../common/guards/session.guard';
 import { Public } from '../../common/decorators/public.decorator';
 import { PlaylistsService } from './playlists.service';
 import { CreatePlaylistDto } from './dto/create-playlist.dto';
@@ -24,25 +22,21 @@ import { CopyPlaylistDto } from './dto/copy-playlist.dto';
 
 @Controller('playlists')
 export class PlaylistsController {
-  constructor(
-    private readonly playlists: PlaylistsService,
-    private readonly identity: IdentityService,
-    private readonly config: ConfigService,
-  ) {}
+  constructor(private readonly playlists: PlaylistsService) {}
 
   @Get()
-  async list(@Req() request: Request) {
+  async list(@Req() request: AuthenticatedRequest) {
     return this.playlists.listMine(await this.userId(request));
   }
 
   @Post()
-  async create(@Req() request: Request, @Body() dto: CreatePlaylistDto) {
+  async create(@Req() request: AuthenticatedRequest, @Body() dto: CreatePlaylistDto) {
     return this.playlists.create(await this.userId(request), dto);
   }
 
   @Post('copy/:slug')
   async copyPublic(
-    @Req() request: Request,
+    @Req() request: AuthenticatedRequest,
     @Param('slug') slug: string,
     @Body() dto: CopyPlaylistDto,
   ) {
@@ -51,7 +45,7 @@ export class PlaylistsController {
 
   @Get('recommendations')
   async recommendations(
-    @Req() request: Request,
+    @Req() request: AuthenticatedRequest,
     @Query('genre') genre?: string,
     @Query('sort') sort?: 'popular' | 'recent',
     @Query('surprise') surprise?: string,
@@ -65,13 +59,13 @@ export class PlaylistsController {
   }
 
   @Get(':id')
-  async get(@Req() request: Request, @Param('id', new ParseUUIDPipe()) id: string) {
+  async get(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string) {
     return this.playlists.getMine(await this.userId(request), id);
   }
 
   @Patch(':id')
   async update(
-    @Req() request: Request,
+    @Req() request: AuthenticatedRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: UpdatePlaylistDto,
   ) {
@@ -79,13 +73,13 @@ export class PlaylistsController {
   }
 
   @Delete(':id')
-  async remove(@Req() request: Request, @Param('id', new ParseUUIDPipe()) id: string) {
+  async remove(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string) {
     return this.playlists.remove(await this.userId(request), id);
   }
 
   @Post(':id/items')
   async addItem(
-    @Req() request: Request,
+    @Req() request: AuthenticatedRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: AddPlaylistItemDto,
   ) {
@@ -94,7 +88,7 @@ export class PlaylistsController {
 
   @Delete(':id/items/:beatId')
   async removeItem(
-    @Req() request: Request,
+    @Req() request: AuthenticatedRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Param('beatId', new ParseUUIDPipe()) beatId: string,
   ) {
@@ -103,17 +97,16 @@ export class PlaylistsController {
 
   @Patch(':id/items/reorder')
   async reorder(
-    @Req() request: Request,
+    @Req() request: AuthenticatedRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: ReorderPlaylistDto,
   ) {
     return this.playlists.reorder(await this.userId(request), id, dto);
   }
 
-  private userId(request: Request) {
-    const token = request.cookies?.[this.config.getOrThrow<string>('auth.sessionCookieName')];
-    if (!token) throw new UnauthorizedException('Sesión requerida');
-    return this.identity.userFromToken(token).then((user) => user.id);
+  private userId(request: AuthenticatedRequest) {
+    if (!request.user) throw new UnauthorizedException('Sesión requerida');
+    return request.user.id;
   }
 }
 
@@ -121,19 +114,19 @@ export class PlaylistsController {
 export class PublicPlaylistsController {
   constructor(private readonly playlists: PlaylistsService) {}
 
-  @Public()
+  @Public({ session: false })
   @Get('producer/:handle')
   listByProducer(@Param('handle') handle: string) {
     return this.playlists.listPublicByOwner(handle);
   }
 
-  @Public()
+  @Public({ session: false })
   @Get()
   list() {
     return this.playlists.listPublicIndex();
   }
 
-  @Public()
+  @Public({ session: false })
   @Get(':slug')
   get(@Param('slug') slug: string) {
     return this.playlists.getPublic(slug);

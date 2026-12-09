@@ -9,22 +9,16 @@ import {
   Sse,
   UnauthorizedException,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import type { Request, Response } from 'express';
+import type { Response } from 'express';
 import type { AuthenticatedRequest } from '../../common/guards/session.guard';
-import { IdentityService } from '../identity/identity.service';
 import { NotificationsService } from './notifications.service';
 
 @Controller('notifications')
 export class NotificationsController {
-  constructor(
-    private readonly notifications: NotificationsService,
-    private readonly identity: IdentityService,
-    private readonly config: ConfigService,
-  ) {}
+  constructor(private readonly notifications: NotificationsService) {}
 
   @Get()
-  async list(@Req() request: Request) {
+  async list(@Req() request: AuthenticatedRequest) {
     return this.notifications.list(await this.userId(request));
   }
 
@@ -39,18 +33,20 @@ export class NotificationsController {
   }
 
   @Patch('read-all')
-  async markAllRead(@Req() request: Request) {
+  async markAllRead(@Req() request: AuthenticatedRequest) {
     return this.notifications.markAllRead(await this.userId(request));
   }
 
   @Patch(':id/read')
-  async markRead(@Req() request: Request, @Param('id', new ParseUUIDPipe()) id: string) {
+  async markRead(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
     return this.notifications.markRead(await this.userId(request), id);
   }
 
-  private async userId(request: Request) {
-    const token = request.cookies?.[this.config.getOrThrow<string>('auth.sessionCookieName')];
-    if (!token) throw new UnauthorizedException('Sesión requerida');
-    return (await this.identity.userFromToken(token)).id;
+  private async userId(request: AuthenticatedRequest) {
+    if (!request.user) throw new UnauthorizedException('Sesión requerida');
+    return request.user.id;
   }
 }

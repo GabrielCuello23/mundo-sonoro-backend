@@ -1,3 +1,4 @@
+import { PublicPageQueryDto, PublicProductQueryDto } from '../../common/dto/public-page-query.dto';
 import {
   Body,
   Controller,
@@ -10,7 +11,7 @@ import {
   Query,
   Req,
 } from '@nestjs/common';
-import { UserRole, DigitalProductType } from '@prisma/client';
+import { UserRole } from '@prisma/client';
 import { Public } from '../../common/decorators/public.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
 import type { AuthenticatedRequest } from '../../common/guards/session.guard';
@@ -87,10 +88,10 @@ export class DigitalProductsController {
 @Controller('public/digital-products')
 export class PublicDigitalProductsController {
   constructor(private readonly products: ProductsService) {}
-  @Public() @Get() list(@Query('q') q?: string, @Query('type') type?: DigitalProductType) {
-    return this.products.listPublicDigitalProducts(q, type);
+  @Public({ session: false }) @Get() list(@Query() query: PublicProductQueryDto) {
+    return this.products.listPublicDigitalProducts(query.q, query.type, query.page, query.pageSize);
   }
-  @Public() @Get(':idOrSlug') get(@Param('idOrSlug') idOrSlug: string) {
+  @Public({ session: false }) @Get(':idOrSlug') get(@Param('idOrSlug') idOrSlug: string) {
     return this.products.getPublicDigitalProduct(idOrSlug);
   }
 }
@@ -117,10 +118,10 @@ export class ServiceOfferingsController {
 @Controller('public/services')
 export class PublicServicesController {
   constructor(private readonly products: ProductsService) {}
-  @Public() @Get() list(@Query('q') q?: string) {
-    return this.products.listPublicServices(q);
+  @Public({ session: false }) @Get() list(@Query() query: PublicProductQueryDto) {
+    return this.products.listPublicServices(query.q, query.page, query.pageSize);
   }
-  @Public() @Get(':idOrSlug') get(@Param('idOrSlug') idOrSlug: string) {
+  @Public({ session: false }) @Get(':idOrSlug') get(@Param('idOrSlug') idOrSlug: string) {
     return this.products.getPublicServiceOffering(idOrSlug);
   }
 }
@@ -128,8 +129,11 @@ export class PublicServicesController {
 @Controller('public/producers')
 export class PublicProducerProductsController {
   constructor(private readonly products: ProductsService) {}
-  @Public() @Get(':handle/extras') extras(@Param('handle') handle: string) {
-    return this.products.getPublicProducerExtras(handle);
+  @Public({ session: false }) @Get(':handle/extras') extras(
+    @Param('handle') handle: string,
+    @Query() query: PublicPageQueryDto,
+  ) {
+    return this.products.getPublicProducerExtras(handle, query.page, query.pageSize);
   }
 }
 

@@ -608,113 +608,117 @@ export class AdminService {
       OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }],
     };
 
-    const [totalBeats, publishedBeats, draftBeats, paidItems, likedBeats, plays, freeDownloads] =
-      await Promise.all([
-        this.prisma.beat.count({ where: { ownerId: producerId } }),
-        this.prisma.beat.count({ where: { ownerId: producerId, ...publicBeatFilter } }),
-        this.prisma.beat.count({ where: { ownerId: producerId, status: BeatStatus.DRAFT } }),
-        this.prisma.orderItem.findMany({
-          where: { producerId, order: { status: OrderStatus.PAID } },
-          orderBy: { createdAt: 'desc' },
-          select: {
-            orderId: true,
-            beatId: true,
-            title: true,
-            licenseName: true,
-            priceCents: true,
-            createdAt: true,
-            order: { select: { createdAt: true } },
-          },
-        }),
-        this.prisma.beat.findMany({
-          where: { ownerId: producerId },
-          select: { id: true, title: true, _count: { select: { likes: true } } },
-        }),
-        this.prisma.beatEvent.count({
-          where: {
-            beat: { ownerId: producerId },
-            type: { in: [BeatEventType.PLAY, BeatEventType.PREVIEW_START] },
-          },
-        }),
-        this.prisma.freeDownloadLead.count({ where: { beat: { ownerId: producerId } } }),
-      ]);
-
-    const orders = new Set(paidItems.map((item) => item.orderId));
-    const grossRevenueCents = paidItems.reduce((total, item) => total + item.priceCents, 0);
-    const currentRevenueCents = paidItems
-      .filter(
-        (item) =>
-          item.order.createdAt >= currentMonthStart && item.order.createdAt < nextMonthStart,
-      )
-      .reduce((total, item) => total + item.priceCents, 0);
-    const previousRevenueCents = paidItems
-      .filter(
-        (item) =>
-          item.order.createdAt >= previousMonthStart && item.order.createdAt < currentMonthStart,
-      )
-      .reduce((total, item) => total + item.priceCents, 0);
-
-    const beatTotals = new Map<
-      string,
-      { beatId: string; title: string; sales: number; revenueCents: number }
-    >();
-    for (const item of paidItems) {
-      const current = beatTotals.get(item.beatId) ?? {
-        beatId: item.beatId,
-        title: item.title,
-        sales: 0,
-        revenueCents: 0,
-      };
-      current.sales += 1;
-      current.revenueCents += item.priceCents;
-      beatTotals.set(item.beatId, current);
-    }
-
-    const likeCounts = new Map(likedBeats.map((beat) => [beat.id, beat._count.likes]));
-    const totalLikes = likedBeats.reduce((total, beat) => total + beat._count.likes, 0);
-
+    const [
+      totalBeats,
+      publishedBeats,
+      draftBeats,
+      totalsRows,
+      months,
+      topSales,
+      topLiked,
+      recentSales,
+      totalLikes,
+      plays,
+      freeDownloads,
+    ] = await Promise.all([
+      this.prisma.beat.count({ where: { ownerId: producerId } }),
+      this.prisma.beat.count({ where: { ownerId: producerId, ...publicBeatFilter } }),
+      this.prisma.beat.count({ where: { ownerId: producerId, status: BeatStatus.DRAFT } }),
+      this.prisma.$queryRaw<
+        Array<{
+          sales: number;
+          orders: number;
+          revenue: bigint;
+          currentRevenue: bigint;
+          previousRevenue: bigint;
+        }>
+      >`
+        SELECT COUNT(*)::int AS sales, COUNT(DISTINCT i."orderId")::int AS orders,
+          COALESCE(SUM(i."priceCents"), 0)::bigint AS revenue,
+          COALESCE(SUM(i."priceCents") FILTER (WHERE o."createdAt" >= ${currentMonthStart} AND o."createdAt" < ${nextMonthStart}), 0)::bigint AS "currentRevenue",
+          COALESCE(SUM(i."priceCents") FILTER (WHERE o."createdAt" >= ${previousMonthStart} AND o."createdAt" < ${currentMonthStart}), 0)::bigint AS "previousRevenue"
+        FROM order_items i JOIN orders o ON o.id = i."orderId"
+        WHERE i."producerId" = ${producerId}::uuid AND o.status = 'PAID'`,
+      this.prisma.$queryRaw<Array<{ month: number; sales: number; revenue: bigint }>>(Prisma.sql`
+        WITH periods(month, start_at, end_at) AS (VALUES ${Prisma.join(monthStarts.map((start, index) => Prisma.sql`(${index}, ${start}::timestamp, ${monthStarts[index + 1] ?? nextMonthStart}::timestamp)`))})
+        SELECT p.month::int, COUNT(i.id)::int AS sales, COALESCE(SUM(i."priceCents"), 0)::bigint AS revenue
+        FROM periods p LEFT JOIN orders o ON o."createdAt" >= p.start_at AND o."createdAt" < p.end_at AND o.status = 'PAID'
+        LEFT JOIN order_items i ON i."orderId" = o.id AND i."producerId" = ${producerId}::uuid
+        GROUP BY p.month ORDER BY p.month`),
+      this.prisma.$queryRaw<
+        Array<{ beatId: string; title: string; sales: number; revenue: bigint; likes: number }>
+      >`
+        WITH top AS (
+          SELECT i."beatId", (array_agg(i.title ORDER BY i."createdAt" DESC, i.id))[1] AS title,
+            COUNT(*)::int AS sales, SUM(i."priceCents")::bigint AS revenue
+          FROM order_items i JOIN orders o ON o.id = i."orderId"
+          WHERE i."producerId" = ${producerId}::uuid AND o.status = 'PAID'
+          GROUP BY i."beatId" ORDER BY sales DESC, revenue DESC, i."beatId" LIMIT 5
+        ) SELECT top.*, (SELECT COUNT(*)::int FROM beat_likes l WHERE l."beatId" = top."beatId") AS likes FROM top
+        ORDER BY sales DESC, revenue DESC, "beatId"`,
+      this.prisma.beat.findMany({
+        where: { ownerId: producerId },
+        take: 5,
+        orderBy: [{ likes: { _count: 'desc' } }, { id: 'asc' }],
+        select: { id: true, title: true, _count: { select: { likes: true } } },
+      }),
+      this.prisma.orderItem.findMany({
+        where: { producerId, order: { status: OrderStatus.PAID } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 8,
+        select: {
+          orderId: true,
+          title: true,
+          licenseName: true,
+          priceCents: true,
+          order: { select: { createdAt: true } },
+        },
+      }),
+      this.prisma.beatLike.count({ where: { beat: { ownerId: producerId } } }),
+      this.prisma.beatEvent.count({
+        where: {
+          beat: { ownerId: producerId },
+          type: { in: [BeatEventType.PLAY, BeatEventType.PREVIEW_START] },
+        },
+      }),
+      this.prisma.freeDownloadLead.count({ where: { beat: { ownerId: producerId } } }),
+    ]);
+    const totals = totalsRows[0];
+    const sales = totals.sales;
     return {
       stats: {
         totalBeats,
         publishedBeats,
         draftBeats,
-        sales: paidItems.length,
-        orders: orders.size,
-        grossRevenue: grossRevenueCents / 100,
-        averageSale: paidItems.length > 0 ? grossRevenueCents / paidItems.length / 100 : 0,
-        revenueChange: this.percentageChange(currentRevenueCents / 100, previousRevenueCents / 100),
+        sales,
+        orders: totals.orders,
+        grossRevenue: Number(totals.revenue) / 100,
+        averageSale: sales > 0 ? Number(totals.revenue) / sales / 100 : 0,
+        revenueChange: this.percentageChange(
+          Number(totals.currentRevenue) / 100,
+          Number(totals.previousRevenue) / 100,
+        ),
         totalLikes,
         plays,
         freeDownloads,
-        conversionRate: plays > 0 ? Math.round((paidItems.length / plays) * 10000) / 100 : 0,
+        conversionRate: plays > 0 ? Math.round((sales / plays) * 10000) / 100 : 0,
       },
-      salesTrend: monthStarts.map((monthStart, index) => {
-        const end = monthStarts[index + 1] ?? nextMonthStart;
-        const items = paidItems.filter(
-          (item) => item.order.createdAt >= monthStart && item.order.createdAt < end,
-        );
-        return {
-          month: new Intl.DateTimeFormat('es-AR', { month: 'short' })
-            .format(monthStart)
-            .replace('.', '')
-            .replace(/^./, (letter) => letter.toUpperCase()),
-          sales: items.length,
-          revenue: items.reduce((total, item) => total + item.priceCents, 0) / 100,
-        };
-      }),
-      topBeats: [...beatTotals.values()]
-        .sort((a, b) => b.sales - a.sales || b.revenueCents - a.revenueCents)
-        .slice(0, 5)
-        .map(({ revenueCents, ...beat }) => ({
-          ...beat,
-          likes: likeCounts.get(beat.beatId) ?? 0,
-          revenue: revenueCents / 100,
-        })),
-      topLikedBeats: likedBeats
-        .map((beat) => ({ beatId: beat.id, title: beat.title, likes: beat._count.likes }))
-        .sort((a, b) => b.likes - a.likes)
-        .slice(0, 5),
-      recentSales: paidItems.slice(0, 8).map((item) => ({
+      salesTrend: monthStarts.map((monthStart, index) => ({
+        monthStart: monthStart.toISOString(),
+        month: new Intl.DateTimeFormat('es-AR', { month: 'short' })
+          .format(monthStart)
+          .replace('.', '')
+          .replace(/^./, (letter) => letter.toUpperCase()),
+        sales: months[index]?.sales ?? 0,
+        revenue: Number(months[index]?.revenue ?? 0) / 100,
+      })),
+      topBeats: topSales.map((item) => ({ ...item, revenue: Number(item.revenue) / 100 })),
+      topLikedBeats: topLiked.map((beat) => ({
+        beatId: beat.id,
+        title: beat.title,
+        likes: beat._count.likes,
+      })),
+      recentSales: recentSales.map((item) => ({
         orderId: item.orderId,
         beatTitle: item.title,
         licenseName: item.licenseName,

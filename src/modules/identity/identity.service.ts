@@ -1,3 +1,4 @@
+import { claimVerifiedPurchases } from '../purchases/claim-verified-purchases';
 import {
   BadRequestException,
   Injectable,
@@ -702,7 +703,10 @@ export class IdentityService {
     try {
       const payload = jwt.verify(token, this.jwtSecret()) as jwt.JwtPayload;
       if (!payload.sub || !payload.jti) throw new Error('Missing session claims');
-      const session = await this.prisma.authSession.findUnique({ where: { id: payload.jti } });
+      const session = await this.prisma.authSession.findUnique({
+        where: { id: payload.jti },
+        include: { user: true },
+      });
       if (
         !session ||
         session.userId !== payload.sub ||
@@ -710,11 +714,11 @@ export class IdentityService {
         session.expiresAt <= new Date()
       )
         throw new Error('Revoked session');
-      const user = await this.prisma.user.findUnique({ where: { id: payload.sub } });
+      const user = session.user;
       if (!user || !user.isActive) throw new Error('Inactive user');
       if (this.isAdminRole(user.role) && payload.reason !== 'admin-mfa')
         throw new Error('Second factor required');
-      return await this.publicUser(user);
+      return this.sessionUser(user);
     } catch {
       throw new UnauthorizedException('Sesión inválida o expirada');
     }
@@ -741,6 +745,7 @@ export class IdentityService {
     reason: string,
     context?: SessionContext,
   ): Promise<AuthResult> {
+    if (user.emailVerifiedAt && user.isActive) await claimVerifiedPurchases(this.prisma, user.id);
     const ttlSeconds = this.config.get<number>('auth.sessionTtlSeconds') ?? 604800;
     const sessionId = randomUUID();
     await this.prisma.authSession.create({
@@ -767,6 +772,34 @@ export class IdentityService {
       },
     );
     return { user: await this.publicUser(user), token };
+  }
+
+  private sessionUser(user: User): PublicUser {
+    return {
+      id: user.id,
+      email: user.email,
+      username: user.username,
+      displayName: user.displayName,
+      storeName: user.storeName,
+      bio: user.bio,
+      role: user.role,
+      emailVerified: Boolean(user.emailVerifiedAt),
+      avatarUrl: null,
+      musicPreferences: user.musicPreferences,
+      surpriseMe: user.surpriseMe,
+    };
+  }
+
+  async profileForSession(user: PublicUser): Promise<PublicUser> {
+    const profile = await this.prisma.user.findUniqueOrThrow({
+      where: { id: user.id },
+      include: { avatarAsset: true },
+    });
+    const avatar =
+      profile.avatarAsset?.status === 'READY'
+        ? await this.files.withUrl(profile.avatarAsset)
+        : null;
+    return { ...this.sessionUser(profile), avatarUrl: avatar?.imageUrl ?? null };
   }
 
   private async publicUser(user: User): Promise<PublicUser> {

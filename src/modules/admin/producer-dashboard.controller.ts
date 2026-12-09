@@ -1,25 +1,18 @@
 import { Controller, Get, Req, UnauthorizedException } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { UserRole } from '@prisma/client';
-import type { Request } from 'express';
+import type { AuthenticatedRequest } from '../../common/guards/session.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
-import { IdentityService } from '../identity/identity.service';
 import { AdminService } from './admin.service';
 
 @Controller('producer/dashboard')
 export class ProducerDashboardController {
-  constructor(
-    private readonly admin: AdminService,
-    private readonly identity: IdentityService,
-    private readonly config: ConfigService,
-  ) {}
+  constructor(private readonly admin: AdminService) {}
 
   @Get()
   @Roles(UserRole.PRODUCER)
-  async dashboard(@Req() request: Request) {
-    const token = request.cookies?.[this.config.getOrThrow<string>('auth.sessionCookieName')];
-    if (!token) throw new UnauthorizedException('Sesión requerida');
-    const user = await this.identity.userFromToken(token);
+  async dashboard(@Req() request: AuthenticatedRequest) {
+    const user = request.user;
+    if (!user) throw new UnauthorizedException('Sesión requerida');
     return this.admin.getProducerDashboard(user.id);
   }
 }

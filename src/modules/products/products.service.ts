@@ -22,7 +22,6 @@ import { matchesPurchaseAccessToken } from '../../common/services/purchase-acces
 import { PrismaService } from '../../database/prisma.service';
 import { FilesService } from '../files/files.service';
 import { IdentityService } from '../identity/identity.service';
-import { claimVerifiedPurchases } from '../purchases/claim-verified-purchases';
 import {
   AttachDigitalProductFileDto,
   AttachDigitalProductPreviewDto,
@@ -280,7 +279,7 @@ export class ProductsService {
     }));
   }
 
-  async listPublicDigitalProducts(q?: string, type?: DigitalProductType) {
+  async listPublicDigitalProducts(q?: string, type?: DigitalProductType, page = 1, pageSize = 30) {
     const search = q?.trim().slice(0, 120);
     const products = await this.prisma.digitalProduct.findMany({
       where: {
@@ -306,9 +305,11 @@ export class ProductsService {
             : []),
         ],
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: (page - 1) * pageSize,
+      take: pageSize,
       include: {
-        ...this.productInclude(),
+        ...this.productInclude(false),
         owner: { select: { username: true, displayName: true } },
       },
     });
@@ -333,7 +334,7 @@ export class ProductsService {
         owner: { isActive: true, role: 'PRODUCER' },
       },
       include: {
-        ...this.productInclude(),
+        ...this.productInclude(false),
         owner: { select: { username: true, displayName: true } },
       },
     });
@@ -418,7 +419,7 @@ export class ProductsService {
     return this.serviceOfferingView(offering);
   }
 
-  async listPublicServices(q?: string) {
+  async listPublicServices(q?: string, page = 1, pageSize = 30) {
     const search = q?.trim().slice(0, 120);
     const offerings = await this.prisma.serviceOffering.findMany({
       where: {
@@ -433,7 +434,9 @@ export class ProductsService {
             }
           : {}),
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: (page - 1) * pageSize,
+      take: pageSize,
       include: { owner: { select: { username: true, displayName: true } } },
     });
     return offerings.map((offering) => ({
@@ -584,7 +587,6 @@ export class ProductsService {
   }
 
   async listDigitalPurchases(buyerId: string) {
-    await claimVerifiedPurchases(this.prisma, buyerId);
     const purchases = await this.prisma.digitalProductPurchase.findMany({
       where: { buyerId },
       orderBy: { createdAt: 'desc' },
@@ -694,7 +696,7 @@ export class ProductsService {
     return this.serviceOrderView(updated);
   }
 
-  async getPublicProducerExtras(handle: string) {
+  async getPublicProducerExtras(handle: string, page = 1, pageSize = 30) {
     const normalized = this.identity.slugify(decodeURIComponent(handle));
     const producer = await this.prisma.user.findFirst({
       where: {
@@ -713,31 +715,48 @@ export class ProductsService {
           visibility: DigitalProductVisibility.PUBLIC,
           OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
         },
-        include: this.productInclude(),
-        orderBy: { createdAt: 'desc' },
+        include: this.productInclude(false),
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * pageSize,
+        take: pageSize + 1,
       }),
       this.prisma.serviceOffering.findMany({
         where: { ownerId: producer.id, status: ServiceOfferingStatus.PUBLISHED },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * pageSize,
+        take: pageSize + 1,
       }),
     ]);
     return {
-      products: await Promise.all(products.map((product) => this.productView(product, false))),
-      services: services.map((service) => this.serviceOfferingView(service)),
+      pagination: {
+        page,
+        pageSize,
+        productsHasMore: products.length > pageSize,
+        servicesHasMore: services.length > pageSize,
+      },
+      products: await Promise.all(
+        products.slice(0, pageSize).map((product) => this.productView(product, false)),
+      ),
+      services: services.slice(0, pageSize).map((service) => this.serviceOfferingView(service)),
     };
   }
 
-  private productInclude() {
+  private productInclude(includeFiles = true) {
     return {
       coverAsset: true,
       previewAudioAsset: true,
       previews: { orderBy: { sortOrder: 'asc' as const }, include: { asset: true } },
-      licenses: { orderBy: { sortOrder: 'asc' as const } },
+      licenses: {
+        where: includeFiles ? {} : { enabled: true },
+        orderBy: { sortOrder: 'asc' as const },
+      },
       collaborators: {
         orderBy: { sortOrder: 'asc' as const },
         include: { user: { select: { id: true, displayName: true, username: true } } },
       },
-      files: { orderBy: { sortOrder: 'asc' as const }, include: { asset: true } },
+      ...(includeFiles
+        ? { files: { orderBy: { sortOrder: 'asc' as const }, include: { asset: true } } }
+        : {}),
     };
   }
 

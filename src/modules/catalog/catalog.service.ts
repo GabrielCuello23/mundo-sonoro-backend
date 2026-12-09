@@ -1,3 +1,5 @@
+import { ListBeatCommentsDto } from './dto/list-beat-comments.dto';
+import { ResponseCacheService } from '../../common/services/response-cache.service';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
@@ -115,6 +117,7 @@ export class CatalogService {
     private readonly identity: IdentityService,
     private readonly subscriptions: SubscriptionsService,
     private readonly notifications: NotificationsService,
+    private readonly cache: ResponseCacheService,
   ) {}
 
   async create(ownerId: string, dto: CreateBeatDto): Promise<BeatView> {
@@ -249,6 +252,8 @@ export class CatalogService {
   }
 
   async listPublicBeats(query: ListPublicCatalogDto = {}) {
+    if (query.cursor && query.sort && !['newest', 'oldest'].includes(query.sort))
+      throw new BadRequestException('El cursor requiere ordenar por fecha.');
     const now = new Date();
     const page = Math.max(1, query.page ?? 1);
     const pageSize = Math.min(100, Math.max(1, query.pageSize ?? 30));
@@ -258,9 +263,35 @@ export class CatalogService {
       { OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }] },
       { owner: { isActive: true, role: 'PRODUCER' } },
     ];
+    if (query.ownerId) conditions.push({ ownerId: query.ownerId });
+    if (query.verifiedOnly === 'true')
+      conditions.push({ owner: { emailVerifiedAt: { not: null } } });
+    if (query.licenseType)
+      conditions.push({ licenses: { some: { enabled: true, type: query.licenseType } } });
+    if (query.fileType)
+      conditions.push({
+        OR: [
+          { tags: { hasSome: [query.fileType] } },
+          {
+            licenses: {
+              some: { deliveryFormat: { contains: query.fileType, mode: 'insensitive' } },
+            },
+          },
+        ],
+      });
+    if (query.priceRange === 'free')
+      conditions.push({
+        OR: [{ freeDownloadEnabled: true }, { minimumPriceCents: 0 }],
+      });
+    if (query.priceRange === 'under-10k' || query.priceRange === 'under-25k')
+      conditions.push({
+        minimumPriceCents: { lte: query.priceRange === 'under-10k' ? 1_000_000 : 2_500_000 },
+      });
+    if (query.priceRange === 'over-25k') conditions.push({ minimumPriceCents: { gt: 2_500_000 } });
     if (search) {
       conditions.push({
         OR: [
+          { tags: { has: search.toLowerCase() } },
           { title: { contains: search, mode: 'insensitive' } },
           { description: { contains: search, mode: 'insensitive' } },
           { genre: { contains: search, mode: 'insensitive' } },
@@ -289,21 +320,30 @@ export class CatalogService {
     }
     if (query.maxPriceCents !== undefined) {
       conditions.push({
-        licenses: { some: { enabled: true, priceCents: { lte: query.maxPriceCents } } },
+        minimumPriceCents: { lte: query.maxPriceCents },
       });
     }
     const where: Prisma.BeatWhereInput = { AND: conditions };
-    const orderBy =
-      query.sort === 'oldest'
-        ? { createdAt: 'asc' as const }
+    const orderBy: Prisma.BeatOrderByWithRelationInput[] = [
+      ...(query.sort === 'oldest'
+        ? [{ createdAt: 'asc' as const }]
         : query.sort === 'popular'
-          ? { likes: { _count: 'desc' as const } }
-          : { createdAt: 'desc' as const };
+          ? [{ likes: { _count: 'desc' as const } }, { createdAt: 'desc' as const }]
+          : query.sort === 'title'
+            ? [{ title: 'asc' as const }]
+            : query.sort === 'priceAsc'
+              ? [{ minimumPriceCents: { sort: 'asc' as const, nulls: 'last' as const } }]
+              : query.sort === 'priceDesc'
+                ? [{ minimumPriceCents: { sort: 'desc' as const, nulls: 'last' as const } }]
+                : [{ createdAt: 'desc' as const }]),
+      { id: 'desc' },
+    ];
     const [total, beats] = await Promise.all([
       this.prisma.beat.count({ where }),
       this.prisma.beat.findMany({
         where,
-        skip: (page - 1) * pageSize,
+        skip: query.cursor ? 1 : (page - 1) * pageSize,
+        ...(query.cursor ? { cursor: { id: query.cursor } } : {}),
         take: pageSize,
         orderBy,
         include: {
@@ -338,8 +378,29 @@ export class CatalogService {
     return {
       items,
       pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
+      nextCursor: beats.length === pageSize ? beats[beats.length - 1].id : null,
       currency: 'ARS',
     };
+  }
+
+  async publicFacets(ownerId?: string) {
+    return this.cache.remember(
+      `mundo-sonoro:catalog-facets:v1:${ownerId ?? 'all'}`,
+      120,
+      async () => {
+        const rows = await this.prisma.$queryRaw<
+          Array<{ genres: string[]; moods: string[]; keys: string[] }>
+        >`
+        SELECT COALESCE(array_agg(DISTINCT b.genre) FILTER (WHERE b.genre IS NOT NULL), '{}') AS genres,
+          COALESCE(array_agg(DISTINCT b.mood) FILTER (WHERE b.mood IS NOT NULL), '{}') AS moods,
+          COALESCE(array_agg(DISTINCT b."musicalKey") FILTER (WHERE b."musicalKey" IS NOT NULL), '{}') AS keys
+        FROM beats b JOIN users u ON u.id = b."ownerId"
+        WHERE b.status = 'PUBLISHED' AND u."isActive" = true AND u.role = 'PRODUCER'
+          AND (b."scheduledAt" IS NULL OR b."scheduledAt" <= ${new Date()})
+          ${ownerId ? Prisma.sql`AND b."ownerId" = ${ownerId}::uuid` : Prisma.empty}`;
+        return rows[0];
+      },
+    );
   }
 
   async getPublicBeat(id: string): Promise<PublicCatalogBeatView> {
@@ -433,6 +494,37 @@ export class CatalogService {
     }));
   }
 
+  async publicProducerOptions(handle: string, page = 1, pageSize = 100) {
+    const producer = await this.findPublicProducer(handle);
+    const where = {
+      ownerId: producer.id,
+      status: BeatStatus.PUBLISHED,
+      OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
+    };
+    const [total, items] = await Promise.all([
+      this.prisma.beat.count({ where }),
+      this.prisma.beat.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+        select: {
+          id: true,
+          title: true,
+          licenses: {
+            where: { enabled: true },
+            orderBy: { sortOrder: 'asc' },
+            select: { id: true, name: true, type: true, priceCents: true },
+          },
+        },
+      }),
+    ]);
+    return {
+      items,
+      pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
+    };
+  }
+
   async getPublicProducer(handle: string): Promise<{
     producer: {
       id: string;
@@ -461,6 +553,8 @@ export class CatalogService {
       document: unknown | null;
     } | null;
     beats: BeatView[];
+    pagination: { page: number; pageSize: number; total: number; totalPages: number };
+    facets: { genres: string[]; moods: string[]; keys: string[] };
     bundles: Array<{
       id: string;
       name: string;
@@ -471,131 +565,89 @@ export class CatalogService {
     }>;
   }> {
     const normalizedHandle = this.identity.slugify(decodeURIComponent(handle));
-    let producer = await this.prisma.user.findFirst({
-      where: { isActive: true, role: 'PRODUCER', username: normalizedHandle },
-      select: {
-        id: true,
-        username: true,
-        displayName: true,
-        storeName: true,
-        bio: true,
-        socialLinks: true,
-        publicContactEmail: true,
-        paypalEmail: true,
-        avatarAsset: true,
-        mercadopagoConnection: { select: { id: true } },
-        producerLanding: {
-          select: {
-            enabled: true,
-            heroTitle: true,
-            heroSubtitle: true,
-            logoUrl: true,
-            coverUrl: true,
-            primaryColor: true,
-            secondaryColor: true,
-            seoTitle: true,
-            seoDescription: true,
-            document: true,
-          },
-        },
-        producerSubscription: {
-          select: {
-            plan: true,
-            status: true,
-            trialEndsAt: true,
-            freeAccessEndsAt: true,
-            currentPeriodEndsAt: true,
-          },
+    const profileSelect = {
+      id: true,
+      username: true,
+      displayName: true,
+      storeName: true,
+      bio: true,
+      socialLinks: true,
+      publicContactEmail: true,
+      paypalEmail: true,
+      avatarAsset: true,
+      mercadopagoConnection: { select: { id: true } },
+      producerLanding: {
+        select: {
+          enabled: true,
+          heroTitle: true,
+          heroSubtitle: true,
+          logoUrl: true,
+          coverUrl: true,
+          primaryColor: true,
+          secondaryColor: true,
+          seoTitle: true,
+          seoDescription: true,
+          document: true,
         },
       },
+      producerSubscription: {
+        select: {
+          plan: true,
+          status: true,
+          trialEndsAt: true,
+          freeAccessEndsAt: true,
+          currentPeriodEndsAt: true,
+        },
+      },
+    } satisfies Prisma.UserSelect;
+    let producer = await this.prisma.user.findFirst({
+      where: { isActive: true, role: 'PRODUCER', username: normalizedHandle },
+      select: profileSelect,
     });
 
     if (!producer) {
       const candidates = await this.prisma.user.findMany({
         where: { isActive: true, role: 'PRODUCER' },
-        select: {
-          id: true,
-          username: true,
-          displayName: true,
-          storeName: true,
-          bio: true,
-          socialLinks: true,
-          publicContactEmail: true,
-          paypalEmail: true,
-          avatarAsset: true,
-          mercadopagoConnection: { select: { id: true } },
-          producerLanding: {
-            select: {
-              enabled: true,
-              heroTitle: true,
-              heroSubtitle: true,
-              logoUrl: true,
-              coverUrl: true,
-              primaryColor: true,
-              secondaryColor: true,
-              seoTitle: true,
-              seoDescription: true,
-              document: true,
-            },
-          },
-          producerSubscription: {
-            select: {
-              plan: true,
-              status: true,
-              trialEndsAt: true,
-              freeAccessEndsAt: true,
-              currentPeriodEndsAt: true,
-            },
-          },
-        },
+        select: { id: true, displayName: true },
       });
-      producer =
-        candidates.find(
-          (candidate) => this.identity.slugify(candidate.displayName) === normalizedHandle,
-        ) ?? null;
+      const match = candidates.find(
+        (candidate) => this.identity.slugify(candidate.displayName) === normalizedHandle,
+      );
+      producer = match
+        ? await this.prisma.user.findFirst({
+            where: { id: match.id, isActive: true, role: 'PRODUCER' },
+            select: profileSelect,
+          })
+        : null;
     }
     if (!producer) throw new NotFoundException('Productor no encontrado.');
 
-    const [followersCount, followingCount] = await Promise.all([
+    const [followersCount, followingCount, avatar, catalog, facets, bundles] = await Promise.all([
       this.prisma.producerFollow.count({ where: { producerId: producer.id } }),
       this.prisma.producerFollow.count({ where: { followerId: producer.id } }),
+      producer.avatarAsset?.status === FileAssetStatus.READY
+        ? this.files.withUrl(producer.avatarAsset)
+        : Promise.resolve(null),
+      this.listPublicBeats({ ownerId: producer.id, page: 1, pageSize: 30, sort: 'newest' }),
+      this.publicFacets(producer.id),
+      this.prisma.producerBundle.findMany({
+        where: {
+          ownerId: producer.id,
+          active: true,
+          OR: [{ startsAt: null }, { startsAt: { lte: new Date() } }],
+          AND: [{ OR: [{ expiresAt: null }, { expiresAt: { gte: new Date() } }] }],
+          items: { every: { beat: { status: BeatStatus.PUBLISHED } } },
+        },
+        orderBy: { createdAt: 'desc' },
+        include: {
+          items: {
+            orderBy: { sortOrder: 'asc' },
+            include: { beat: { select: { id: true, title: true } } },
+          },
+        },
+      }),
     ]);
 
-    const avatar =
-      producer.avatarAsset?.status === FileAssetStatus.READY
-        ? await this.files.withUrl(producer.avatarAsset)
-        : null;
-
-    const beats = await this.prisma.beat.findMany({
-      where: {
-        ownerId: producer.id,
-        status: BeatStatus.PUBLISHED,
-        OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
-      },
-      orderBy: { createdAt: 'desc' },
-      include: {
-        licenses: { where: { enabled: true }, orderBy: { sortOrder: 'asc' } },
-        audioAsset: true,
-        coverAsset: true,
-        _count: { select: { likes: true } },
-      },
-    });
-    const bundles = await this.prisma.producerBundle.findMany({
-      where: {
-        ownerId: producer.id,
-        active: true,
-        OR: [{ startsAt: null }, { startsAt: { lte: new Date() } }],
-        AND: [{ OR: [{ expiresAt: null }, { expiresAt: { gte: new Date() } }] }],
-        items: { every: { beat: { status: BeatStatus.PUBLISHED } } },
-      },
-      orderBy: { createdAt: 'desc' },
-      include: {
-        items: {
-          orderBy: { sortOrder: 'asc' },
-          include: { beat: { select: { id: true, title: true } } },
-        },
-      },
-    });
     return {
       producer: {
         id: producer.id,
@@ -615,7 +667,9 @@ export class CatalogService {
         },
       },
       landing: this.publicLanding(producer),
-      beats: await Promise.all(beats.map((beat) => this.toView(beat))),
+      beats: catalog.items,
+      pagination: catalog.pagination,
+      facets,
       bundles: bundles.map((bundle) => ({
         id: bundle.id,
         name: bundle.name,
@@ -725,59 +779,54 @@ export class CatalogService {
     return { beatId, liked, likeCount };
   }
 
-  async listComments(beatId: string, visitorId?: string, userId?: string) {
+  async listComments(
+    beatId: string,
+    visitorId?: string,
+    userId?: string,
+    query: Partial<ListBeatCommentsDto> = {},
+  ) {
     await this.assertPublicBeat(beatId);
-    const likeIdentityFilters = [
-      ...(userId ? [{ userId }] : []),
-      ...(visitorId ? [{ visitorId }] : []),
-    ];
-    const rows = await this.prisma.beatComment.findMany({
-      where: { beatId },
-      orderBy: { createdAt: 'asc' },
-      select: {
-        id: true,
-        authorName: true,
-        content: true,
-        isAnonymous: true,
-        parentId: true,
-        createdAt: true,
-        _count: { select: { likes: true } },
-        likes: {
-          where: likeIdentityFilters.length ? { OR: likeIdentityFilters } : { id: { in: [] } },
-          select: { id: true },
+    const page = query.page ?? 1;
+    const pageSize = query.pageSize ?? 30;
+    const filters = [...(userId ? [{ userId }] : []), ...(visitorId ? [{ visitorId }] : [])];
+    const [total, rows] = await Promise.all([
+      this.prisma.beatComment.count({ where: { beatId } }),
+      this.prisma.beatComment.findMany({
+        where: { beatId, parentId: query.parentId ?? null },
+        orderBy: [
+          { createdAt: query.parentId ? 'asc' : 'desc' },
+          { id: query.parentId ? 'asc' : 'desc' },
+        ],
+        skip: (page - 1) * pageSize,
+        take: pageSize + 1,
+        select: {
+          id: true,
+          authorName: true,
+          content: true,
+          isAnonymous: true,
+          createdAt: true,
+          _count: { select: { likes: true, replies: true } },
+          likes: {
+            where: filters.length ? { OR: filters } : { id: { in: [] } },
+            select: { id: true },
+          },
         },
-      },
-    });
-    const byId = new Map<string, BeatCommentTreeNode>();
-    for (const row of rows) {
-      byId.set(row.id, {
+      }),
+    ]);
+    return {
+      items: rows.slice(0, pageSize).map((row) => ({
         id: row.id,
         authorName: row.authorName,
         content: row.content,
         isAnonymous: row.isAnonymous,
-        parentId: row.parentId,
         createdAt: row.createdAt.toISOString(),
         likeCount: row._count.likes,
+        replyCount: row._count.replies,
         likedByViewer: row.likes.length > 0,
         replies: [],
-      });
-    }
-    const items: BeatCommentTreeNode[] = [];
-    for (const comment of byId.values()) {
-      const parent = comment.parentId ? byId.get(comment.parentId) : null;
-      if (parent) parent.replies.push(comment);
-      else items.push(comment);
-      delete comment.parentId;
-    }
-    const sortReplies = (comments: BeatCommentTreeNode[]) => {
-      comments.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-      comments.forEach((comment) => sortReplies(comment.replies));
-    };
-    sortReplies(items);
-    items.reverse();
-    return {
-      items,
-      total: rows.length,
+      })),
+      total,
+      pagination: { page, pageSize, hasMore: rows.length > pageSize },
     };
   }
 

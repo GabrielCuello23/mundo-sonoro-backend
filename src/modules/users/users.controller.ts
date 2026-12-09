@@ -12,9 +12,6 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { FileAssetKind, UserRole } from '@prisma/client';
-import { ConfigService } from '@nestjs/config';
-import type { Request } from 'express';
-import { IdentityService } from '../identity/identity.service';
 import { UsersService } from './users.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { UpdateUserRoleDto } from './dto/update-user-role.dto';
@@ -31,49 +28,47 @@ import { SavedSearchesDto } from './dto/saved-searches.dto';
 export class UsersController {
   constructor(
     private readonly users: UsersService,
-    private readonly identity: IdentityService,
-    private readonly config: ConfigService,
     private readonly files: FilesService,
   ) {}
 
   @Get()
   @Roles(UserRole.SUPERADMIN)
-  async listUsers(@Req() request: Request, @Query() query: ListUsersDto) {
+  async listUsers(@Req() request: AuthenticatedRequest, @Query() query: ListUsersDto) {
     await this.userId(request);
     return this.users.listUsers(query);
   }
 
   @Get('producers')
   @Roles(UserRole.SUPERADMIN, UserRole.STAFF)
-  async listProducers(@Req() request: Request, @Query() query: ListUsersDto) {
+  async listProducers(@Req() request: AuthenticatedRequest, @Query() query: ListUsersDto) {
     await this.userId(request);
     return this.users.listProducers(query);
   }
 
   @Get('producers/analytics')
   @Roles(UserRole.SUPERADMIN, UserRole.STAFF)
-  async producerAnalytics(@Req() request: Request) {
+  async producerAnalytics(@Req() request: AuthenticatedRequest) {
     await this.userId(request);
     return this.users.getProducerAnalytics();
   }
 
   @Get('me')
-  async getProfile(@Req() request: Request) {
+  async getProfile(@Req() request: AuthenticatedRequest) {
     return this.users.getProfile(await this.userId(request));
   }
 
   @Get('me/saved-searches')
-  async getSavedSearches(@Req() request: Request) {
+  async getSavedSearches(@Req() request: AuthenticatedRequest) {
     return this.users.getSavedSearches(await this.userId(request));
   }
 
   @Patch('me/saved-searches')
-  async saveSearches(@Req() request: Request, @Body() dto: SavedSearchesDto) {
+  async saveSearches(@Req() request: AuthenticatedRequest, @Body() dto: SavedSearchesDto) {
     return this.users.saveSearches(await this.userId(request), dto.searches);
   }
 
   @Patch('me')
-  async updateProfile(@Req() request: Request, @Body() dto: UpdateProfileDto) {
+  async updateProfile(@Req() request: AuthenticatedRequest, @Body() dto: UpdateProfileDto) {
     return this.users.updateProfile(await this.userId(request), dto);
   }
 
@@ -99,7 +94,7 @@ export class UsersController {
   @Patch(':id/role')
   @Roles(UserRole.SUPERADMIN)
   async updateRole(
-    @Req() request: Request,
+    @Req() request: AuthenticatedRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: UpdateUserRoleDto,
   ) {
@@ -109,7 +104,7 @@ export class UsersController {
   @Patch(':id/status')
   @Roles(UserRole.SUPERADMIN)
   async updateStatus(
-    @Req() request: Request,
+    @Req() request: AuthenticatedRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: UpdateUserStatusDto,
   ) {
@@ -119,7 +114,7 @@ export class UsersController {
   @Patch(':id/free-access')
   @Roles(UserRole.SUPERADMIN)
   async grantFreeAccess(
-    @Req() request: Request,
+    @Req() request: AuthenticatedRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: GrantFreeAccessDto,
   ) {
@@ -128,13 +123,15 @@ export class UsersController {
 
   @Delete(':id/free-access')
   @Roles(UserRole.SUPERADMIN)
-  async revokeFreeAccess(@Req() request: Request, @Param('id', new ParseUUIDPipe()) id: string) {
+  async revokeFreeAccess(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
     return this.users.revokeFreeAccess(await this.userId(request), id);
   }
 
-  private async userId(request: Request) {
-    const token = request.cookies?.[this.config.getOrThrow<string>('auth.sessionCookieName')];
-    if (!token) throw new UnauthorizedException('Sesión requerida');
-    return (await this.identity.userFromToken(token)).id;
+  private async userId(request: AuthenticatedRequest) {
+    if (!request.user) throw new UnauthorizedException('Sesión requerida');
+    return request.user.id;
   }
 }

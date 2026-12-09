@@ -1,3 +1,5 @@
+import { Optional } from '@nestjs/common';
+import { ReceiptQueueService } from './receipt-queue.service';
 import {
   BadRequestException,
   ForbiddenException,
@@ -91,6 +93,7 @@ export class PaymentsService {
     private readonly config: ConfigService,
     private readonly subscriptions: SubscriptionsService,
     private readonly rewards: RewardsService,
+    @Optional() private readonly receipts?: ReceiptQueueService,
   ) {}
 
   async startMercadoPagoConnection(userId: string): Promise<string> {
@@ -644,7 +647,7 @@ export class PaymentsService {
         await this.activateContracts(order.id);
         await this.lockExclusivePurchases(order.id);
         await this.rewards.awardReferralForPaidOrder(order.id);
-        await this.sendOrderReceipt(order.id);
+        await this.receipts?.enqueue('order', order.id);
       }
       return {
         orderId: order.id,
@@ -815,7 +818,8 @@ export class PaymentsService {
           where: { purchaseId: purchase.id },
           data: { status: PurchaseContractStatus.ACTIVE, acceptedAt: new Date() },
         });
-      if (purchaseStatus === DigitalPurchaseStatus.PAID) await this.sendDigitalReceipt(purchase.id);
+      if (purchaseStatus === DigitalPurchaseStatus.PAID)
+        await this.receipts?.enqueue('digital', purchase.id);
       return {
         digitalProductPurchaseId: purchase.id,
         digitalProductLicenseId: license.id,
@@ -1388,7 +1392,7 @@ export class PaymentsService {
           data: { status: PurchaseContractStatus.ACTIVE, acceptedAt: new Date() },
         });
       if (purchaseStatus === DigitalPurchaseStatus.PAID)
-        await this.sendDigitalReceipt(digitalPurchase.id);
+        await this.receipts?.enqueue('digital', digitalPurchase.id);
       if (
         purchaseStatus === DigitalPurchaseStatus.REFUNDED ||
         purchaseStatus === DigitalPurchaseStatus.CANCELLED
@@ -1429,7 +1433,7 @@ export class PaymentsService {
     });
     let subscription = await this.subscriptions.findByProviderPaymentId(String(rawId));
     let subscriptionPaymentResponse: MercadoPagoPaymentResponse | null = null;
-    if (!subscription) {
+    if (!subscription && !localPayment) {
       const platformAccessToken = this.config.get<string>('mercadopago.accessToken');
       if (platformAccessToken) {
         subscriptionPaymentResponse = await this.mercadoPagoPayment(platformAccessToken).get({
@@ -1494,7 +1498,7 @@ export class PaymentsService {
       await this.activateContracts(order.id);
       await this.lockExclusivePurchases(order.id);
       if (!wasAlreadyPaid) await this.rewards.awardReferralForPaidOrder(order.id);
-      await this.sendOrderReceipt(order.id);
+      await this.receipts?.enqueue('order', order.id);
     }
     if (paymentStatus === PaymentStatus.REFUNDED || paymentStatus === PaymentStatus.CHARGED_BACK)
       await this.rewards.reverseReferralForRefundedOrder(order.id);
@@ -1869,7 +1873,7 @@ export class PaymentsService {
     return createHash('sha256').update(value).digest('hex');
   }
 
-  async sendDigitalReceipt(id: string): Promise<void> {
+  async sendDigitalReceipt(id: string, retry = false): Promise<void> {
     const apiKey = this.config.get<string>('email.resendApiKey');
     if (!apiKey) return;
     const purchase = await this.prisma.digitalProductPurchase.findUnique({
@@ -1934,13 +1938,14 @@ export class PaymentsService {
         data: { receiptEmailSentAt: new Date() },
       });
     } catch (error) {
+      if (retry) throw error;
       this.logger.warn(
         `No se pudo enviar el recibo del kit ${id}: ${error instanceof Error ? error.message : 'error desconocido'}`,
       );
     }
   }
 
-  async sendOrderReceipt(orderId: string): Promise<void> {
+  async sendOrderReceipt(orderId: string, retry = false): Promise<void> {
     const apiKey = this.config.get<string>('email.resendApiKey');
     if (!apiKey) {
       this.logger.warn(`Recibo pendiente para la orden ${orderId}: email no configurado`);
@@ -2079,6 +2084,7 @@ export class PaymentsService {
         data: { receiptEmailSentAt: new Date() },
       });
     } catch (error) {
+      if (retry) throw error;
       this.logger.warn(
         `No se pudo enviar el recibo de la orden ${order.id}: ${error instanceof Error ? error.message : 'error desconocido'}`,
       );

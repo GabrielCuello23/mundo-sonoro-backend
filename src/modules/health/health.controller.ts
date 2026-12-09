@@ -6,13 +6,13 @@ import { HealthService } from './health.service';
 export class HealthController {
   constructor(private readonly healthService: HealthService) {}
 
-  @Public()
+  @Public({ session: false })
   @Get()
   getStatus() {
     return this.healthService.getStatus();
   }
 
-  @Public()
+  @Public({ session: false })
   @Get('live')
   getLiveness() {
     return this.healthService.getLiveness();

@@ -59,7 +59,7 @@ export class ProducerMembershipsController {
 export class PublicMembershipsController {
   constructor(private readonly memberships: MembershipsService) {}
 
-  @Public()
+  @Public({ session: false })
   @Get(':handle/memberships')
   get(@Param('handle') handle: string) {
     return this.memberships.getPublicMemberships(handle);

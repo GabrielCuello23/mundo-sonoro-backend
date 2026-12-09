@@ -1,7 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { DigitalPurchaseStatus, OrderStatus } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
-import { PaymentsService } from './payments.service';
+import { ReceiptQueueService } from './receipt-queue.service';
 
 @Injectable()
 export class ReceiptReconciliationService implements OnModuleInit, OnModuleDestroy {
@@ -13,7 +13,7 @@ export class ReceiptReconciliationService implements OnModuleInit, OnModuleDestr
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly payments: PaymentsService,
+    private readonly receipts: ReceiptQueueService,
   ) {}
 
   onModuleInit() {
@@ -40,7 +40,7 @@ export class ReceiptReconciliationService implements OnModuleInit, OnModuleDestr
         select: { id: true },
       });
       for (const order of orders) {
-        await this.payments.sendOrderReceipt(order.id);
+        await this.receipts.enqueue('order', order.id);
         this.cursor = order.id;
       }
       if (orders.length < 25) this.cursor = undefined;
@@ -55,7 +55,7 @@ export class ReceiptReconciliationService implements OnModuleInit, OnModuleDestr
         select: { id: true },
       });
       for (const kit of kits) {
-        await this.payments.sendDigitalReceipt(kit.id);
+        await this.receipts.enqueue('digital', kit.id);
         this.digitalCursor = kit.id;
       }
       if (kits.length < 25) this.digitalCursor = undefined;

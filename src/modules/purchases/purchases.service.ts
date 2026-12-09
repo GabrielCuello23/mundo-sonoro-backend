@@ -1,3 +1,4 @@
+import { mapConcurrent } from '../../common/services/map-concurrent';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { BeatFileRole, FileAssetStatus, OrderStatus, Prisma } from '@prisma/client';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
@@ -59,7 +60,6 @@ export class PurchasesService {
   ) {}
 
   async listForUser(userId: string, page: number, pageSize: number) {
-    await claimVerifiedPurchases(this.prisma, userId);
     const skip = (page - 1) * pageSize;
     const [total, purchases] = await this.prisma.$transaction([
       this.prisma.order.count({ where: { buyerId: userId } }),
@@ -155,7 +155,8 @@ export class PurchasesService {
       },
     });
     if (!purchase) throw new NotFoundException('Compra no encontrada.');
-    const downloads = [];
+    const pendingDownloads = [];
+    const events: Prisma.BeatEventCreateManyInput[] = [];
     const unavailableFiles: Array<{
       title: string;
       role: BeatFileRole;
@@ -208,20 +209,17 @@ export class PurchasesService {
         ...item.beat.files.map((file) => file.assetId),
       ]);
       for (const file of readyFiles) {
-        const signed = await this.files.withUrl(file.asset);
-        await this.prisma.beatEvent.create({
-          data: {
-            beatId: item.beatId,
-            type: 'DOWNLOAD',
-            metadata: {
-              orderId: id,
-              assetId: file.asset.id,
-              ...(userId ? { userId } : {}),
-              ...(ipAddress ? { ipAddress } : {}),
-            },
+        events.push({
+          beatId: item.beatId,
+          type: 'DOWNLOAD',
+          metadata: {
+            orderId: id,
+            assetId: file.asset.id,
+            ...(userId ? { userId } : {}),
+            ...(ipAddress ? { ipAddress } : {}),
           },
         });
-        downloads.push({
+        pendingDownloads.push({
           orderItemId: item.id,
           beatId: item.beatId,
           title: item.title,
@@ -230,10 +228,15 @@ export class PurchasesService {
           label: file.label ?? file.asset.originalName,
           fileName: file.asset.originalName,
           replaced: !currentAssetIds.has(file.asset.id),
-          url: signed.audioUrl ?? signed.downloadUrl ?? signed.imageUrl ?? null,
+          asset: file.asset,
         });
       }
     }
+    const downloads = await mapConcurrent(pendingDownloads, 8, async ({ asset, ...download }) => {
+      const signed = await this.files.withUrl(asset);
+      return { ...download, url: signed.audioUrl ?? signed.downloadUrl ?? signed.imageUrl ?? null };
+    });
+    if (events.length) await this.prisma.beatEvent.createMany({ data: events });
     return { orderId: id, downloads, unavailableFiles };
   }
 

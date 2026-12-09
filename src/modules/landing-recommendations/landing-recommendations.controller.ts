@@ -14,7 +14,7 @@ import {
 export class PublicLandingRecommendationsController {
   constructor(private readonly recommendations: LandingRecommendationsService) {}
 
-  @Public()
+  @Public({ session: false })
   @Get()
   list() {
     return this.recommendations.listPublic();

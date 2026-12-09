@@ -127,4 +127,9 @@ describe('receipt delivery', () => {
     await service.sendOrderReceipt(order.id);
     expect(update).not.toHaveBeenCalled();
   });
+  it('throws a provider failure to allow durable worker retries', async () => {
+    send.mockResolvedValue({ ok: false, status: 503 });
+    await expect(service.sendOrderReceipt(order.id, true)).rejects.toThrow('503');
+    expect(update).not.toHaveBeenCalled();
+  });
 });

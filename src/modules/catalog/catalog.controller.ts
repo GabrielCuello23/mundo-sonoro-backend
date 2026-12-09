@@ -1,3 +1,4 @@
+import { PublicPageQueryDto } from '../../common/dto/public-page-query.dto';
 import {
   Body,
   Controller,
@@ -10,10 +11,7 @@ import {
   Req,
   UnauthorizedException,
 } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { UserRole } from '@prisma/client';
-import type { Request } from 'express';
-import { IdentityService } from '../identity/identity.service';
 import { Public } from '../../common/decorators/public.decorator';
 import { CatalogService } from './catalog.service';
 import { CreateBeatDto } from './dto/create-beat.dto';
@@ -38,30 +36,29 @@ import {
 @Controller('beats')
 @Roles(UserRole.PRODUCER, UserRole.SUPERADMIN)
 export class CatalogController {
-  constructor(
-    private readonly catalog: CatalogService,
-    private readonly identity: IdentityService,
-    private readonly config: ConfigService,
-  ) {}
+  constructor(private readonly catalog: CatalogService) {}
 
   @Post()
-  async create(@Req() request: Request, @Body() dto: CreateBeatDto) {
+  async create(@Req() request: AuthenticatedRequest, @Body() dto: CreateBeatDto) {
     return this.catalog.create(await this.userId(request), dto);
   }
 
   @Get('mine')
-  async listMine(@Req() request: Request, @Query() query: ListQueryDto) {
+  async listMine(@Req() request: AuthenticatedRequest, @Query() query: ListQueryDto) {
     return this.catalog.listMine(await this.userId(request), query.page, query.pageSize);
   }
 
   @Get('mine/:id')
-  async getMine(@Req() request: Request, @Param('id', new ParseUUIDPipe()) id: string) {
+  async getMine(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
     return this.catalog.getMine(await this.userId(request), id);
   }
 
   @Patch(':id')
   async update(
-    @Req() request: Request,
+    @Req() request: AuthenticatedRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: UpdateBeatDto,
   ) {
@@ -70,7 +67,7 @@ export class CatalogController {
 
   @Patch(':id/status')
   async updateStatus(
-    @Req() request: Request,
+    @Req() request: AuthenticatedRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: UpdateBeatStatusDto,
   ) {
@@ -79,7 +76,7 @@ export class CatalogController {
 
   @Post(':id/files')
   async attachFile(
-    @Req() request: Request,
+    @Req() request: AuthenticatedRequest,
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: AttachBeatFileDto,
   ) {
@@ -87,14 +84,16 @@ export class CatalogController {
   }
 
   @Get(':id/files')
-  async listFiles(@Req() request: Request, @Param('id', new ParseUUIDPipe()) id: string) {
+  async listFiles(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ) {
     return this.catalog.listFiles(await this.userId(request), id);
   }
 
-  private async userId(request: Request): Promise<string> {
-    const token = request.cookies?.[this.config.getOrThrow<string>('auth.sessionCookieName')];
-    if (!token) throw new UnauthorizedException('Sesión requerida');
-    return (await this.identity.userFromToken(token)).id;
+  private async userId(request: AuthenticatedRequest): Promise<string> {
+    if (!request.user) throw new UnauthorizedException('Sesión requerida');
+    return request.user.id;
   }
 }
 
@@ -102,7 +101,7 @@ export class CatalogController {
 export class PublicProducerController {
   constructor(private readonly catalog: CatalogService) {}
 
-  @Public()
+  @Public({ session: false })
   @Get()
   listPublicHandles() {
     return this.catalog.listPublicProducerHandles();
@@ -139,7 +138,7 @@ export class PublicProducerController {
     return this.catalog.setProducerEngagement(handle, visitorId, request.user?.id, changes);
   }
 
-  @Public()
+  @Public({ session: false })
   @Get('landing-domain/authorize')
   async authorizeLandingDomain(@Query('domain') domain: string) {
     if (typeof domain !== 'string' || !(await this.catalog.isEnabledLandingDomain(domain))) {
@@ -148,7 +147,13 @@ export class PublicProducerController {
     return { authorized: true };
   }
 
-  @Public()
+  @Public({ session: false })
+  @Get(':handle/catalog-options')
+  options(@Param('handle') handle: string, @Query() query: PublicPageQueryDto) {
+    return this.catalog.publicProducerOptions(handle, query.page, query.pageSize);
+  }
+
+  @Public({ session: false })
   @Get(':handle')
   getStore(@Param('handle') handle: string) {
     return this.catalog.getPublicProducer(handle);
@@ -183,7 +188,13 @@ export class PublicCatalogController {
     return this.catalog.listLikedBeatIds(query.visitorId, request.user?.id);
   }
 
-  @Public()
+  @Public({ session: false })
+  @Get('facets')
+  facets(@Query() query: ListPublicCatalogDto) {
+    return this.catalog.publicFacets(query.ownerId);
+  }
+
+  @Public({ session: false })
   @Get('beats/:id')
   getBeat(@Param('id', new ParseUUIDPipe()) id: string) {
     return this.catalog.getPublicBeat(id);
@@ -196,7 +207,7 @@ export class PublicCatalogController {
     @Param('id', new ParseUUIDPipe()) id: string,
     @Query() query: ListBeatCommentsDto,
   ) {
-    return this.catalog.listComments(id, query.visitorId, request.user?.id);
+    return this.catalog.listComments(id, query.visitorId, request.user?.id, query);
   }
 
   @Public()
@@ -220,7 +231,7 @@ export class PublicCatalogController {
     return this.catalog.toggleCommentLike(id, commentId, dto.visitorId, request.user?.id);
   }
 
-  @Public()
+  @Public({ session: false })
   @Get()
   list(@Query() query: ListPublicCatalogDto) {
     return this.catalog.listPublicBeats(query);
@@ -236,13 +247,13 @@ export class PublicCatalogController {
     return this.catalog.toggleLike(id, dto.visitorId, request.user?.id);
   }
 
-  @Public()
+  @Public({ session: false })
   @Post('beats/:id/events')
   trackEvent(@Param('id', new ParseUUIDPipe()) id: string, @Body() dto: TrackBeatEventDto) {
     return this.catalog.trackEvent(id, dto);
   }
 
-  @Public()
+  @Public({ session: false })
   @Post('beats/:id/free-download')
   freeDownload(@Param('id', new ParseUUIDPipe()) id: string, @Body() dto: FreeDownloadDto) {
     return this.catalog.requestFreeDownload(id, dto.name, dto.email);

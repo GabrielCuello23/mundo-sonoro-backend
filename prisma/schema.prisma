@@ -588,6 +588,7 @@ model Beat {
   audioAssetId        String               @unique @db.Uuid
   coverAssetId        String?              @unique @db.Uuid
   title               String               @db.VarChar(160)
+  minimumPriceCents   Int?
   description         String?              @db.Text
   tags                String[]
   genre               String?              @db.VarChar(80)
@@ -618,6 +619,9 @@ model Beat {
 
   @@index([ownerId, status, createdAt])
   @@index([status, scheduledAt])
+  @@index([status, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([ownerId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([status, minimumPriceCents, id])
   @@map("beats")
 }
 
@@ -655,6 +659,7 @@ model DigitalProduct {
   @@index([ownerId, status, createdAt])
   @@index([status, type, createdAt])
   @@index([status, visibility, scheduledAt, createdAt])
+  @@index([status, visibility, createdAt(sort: Desc), id(sort: Desc)])
   @@map("digital_products")
 }
 
@@ -813,6 +818,7 @@ model ServiceOffering {
 
   @@index([ownerId, status, createdAt])
   @@index([status, category, createdAt])
+  @@index([status, createdAt(sort: Desc), id(sort: Desc)])
   @@map("service_offerings")
 }
 
@@ -1054,6 +1060,7 @@ model Notification {
   user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, readAt, createdAt])
+  @@index([userId, createdAt(sort: Desc)])
   @@map("notifications")
 }
 
@@ -1106,6 +1113,7 @@ model BeatComment {
   @@index([beatId, createdAt])
   @@index([userId, createdAt])
   @@index([parentId, createdAt])
+  @@index([beatId, parentId, createdAt(sort: Desc), id(sort: Desc)])
   @@map("beat_comments")
 }
 
@@ -1408,6 +1416,7 @@ model OrderItem {
 
   @@index([orderId])
   @@index([producerId, createdAt])
+  @@index([producerId, createdAt(sort: Desc), id(sort: Desc)])
   @@map("order_items")
 }
 

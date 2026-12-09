@@ -1,91 +1,48 @@
 import { Injectable } from '@nestjs/common';
-import { BeatStatus, OrderStatus, UserRole } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { ResponseCacheService } from '../../common/services/response-cache.service';
+
+type RankedProducer = {
+  id: string;
+  displayName: string;
+  username: string | null;
+  storeName: string | null;
+};
 
 @Injectable()
 export class RankingsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly cache: ResponseCacheService,
+  ) {}
 
-  async getRankings() {
-    const now = new Date();
-    const [producers, publishedCounts, sales] = await Promise.all([
-      this.prisma.user.findMany({
-        where: { role: UserRole.PRODUCER, isActive: true },
-        select: { id: true, displayName: true, username: true, storeName: true },
-      }),
-      this.prisma.beat.groupBy({
-        by: ['ownerId'],
-        where: {
-          status: BeatStatus.PUBLISHED,
-          OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }],
-        },
-        _count: { _all: true },
-      }),
-      this.prisma.orderItem.groupBy({
-        by: ['producerId'],
-        where: { order: { status: OrderStatus.PAID } },
-        _count: { _all: true },
-        _sum: { priceCents: true },
-      }),
-    ]);
-    const producerById = new Map(producers.map((producer) => [producer.id, producer]));
-    const profile = (producerId: string) => {
-      const producer = producerById.get(producerId);
-      if (!producer) return null;
+  getRankings() {
+    return this.cache.remember('mundo-sonoro:rankings:v2', 120, async () => {
+      const now = new Date();
+      const [publishers, sellers] = await Promise.all([
+        this.prisma.$queryRaw<Array<RankedProducer & { publishedBeats: number }>>`
+          SELECT u.id, u."displayName", u.username, u."storeName", COUNT(*)::int AS "publishedBeats"
+          FROM beats b JOIN users u ON u.id = b."ownerId"
+          WHERE u.role = 'PRODUCER' AND u."isActive" = true AND b.status = 'PUBLISHED'
+            AND (b."scheduledAt" IS NULL OR b."scheduledAt" <= ${now})
+          GROUP BY u.id ORDER BY "publishedBeats" DESC, u."displayName", u.id LIMIT 30`,
+        this.prisma.$queryRaw<Array<RankedProducer & { sales: number; revenueCents: bigint }>>`
+          SELECT u.id, u."displayName", u.username, u."storeName", COUNT(*)::int AS sales,
+            SUM(i."priceCents")::bigint AS "revenueCents"
+          FROM order_items i JOIN orders o ON o.id = i."orderId"
+          JOIN users u ON u.id = i."producerId"
+          WHERE o.status = 'PAID' AND u.role = 'PRODUCER' AND u."isActive" = true
+          GROUP BY u.id ORDER BY sales DESC, "revenueCents" DESC, u."displayName", u.id LIMIT 30`,
+      ]);
       return {
-        id: producer.id,
-        displayName: producer.displayName,
-        username: producer.username,
-        storeName: producer.storeName,
+        topPublishers: publishers.map((item, index) => ({ rank: index + 1, ...item })),
+        topSellers: sellers.map(({ revenueCents, ...item }, index) => ({
+          rank: index + 1,
+          ...item,
+          revenue: Number(revenueCents) / 100,
+        })),
+        generatedAt: now.toISOString(),
       };
-    };
-    const topPublishers = publishedCounts
-      .map((item) => ({ producer: profile(item.ownerId), publishedBeats: item._count._all }))
-      .filter(
-        (
-          item,
-        ): item is { producer: NonNullable<ReturnType<typeof profile>>; publishedBeats: number } =>
-          Boolean(item.producer),
-      )
-      .sort(
-        (a, b) =>
-          b.publishedBeats - a.publishedBeats ||
-          a.producer.displayName.localeCompare(b.producer.displayName),
-      )
-      .slice(0, 30)
-      .map((item, index) => ({
-        rank: index + 1,
-        ...item.producer,
-        publishedBeats: item.publishedBeats,
-      }));
-    const topSellers = sales
-      .map((item) => ({
-        producer: profile(item.producerId),
-        sales: item._count._all,
-        revenueCents: item._sum.priceCents ?? 0,
-      }))
-      .filter(
-        (
-          item,
-        ): item is {
-          producer: NonNullable<ReturnType<typeof profile>>;
-          sales: number;
-          revenueCents: number;
-        } => Boolean(item.producer),
-      )
-      .sort(
-        (a, b) =>
-          b.sales - a.sales ||
-          b.revenueCents - a.revenueCents ||
-          a.producer.displayName.localeCompare(b.producer.displayName),
-      )
-      .slice(0, 30)
-      .map((item, index) => ({
-        rank: index + 1,
-        ...item.producer,
-        sales: item.sales,
-        revenue: item.revenueCents / 100,
-      }));
-    return { topPublishers, topSellers, generatedAt: now.toISOString() };
+    });
   }
 }

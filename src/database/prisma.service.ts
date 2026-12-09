@@ -1,3 +1,4 @@
+import { measureDatabaseOperation } from '../common/observability/request-metrics';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { createHash } from 'node:crypto';
@@ -26,6 +27,32 @@ export class PrismaService
           fingerprint,
         }),
       );
+    });
+    const instrumented = this.$extends({
+      name: 'request-database-metrics',
+      query: {
+        $allOperations: ({ args, query }) => measureDatabaseOperation(() => query(args)),
+      },
+    });
+    const models = new Set(
+      Prisma.dmmf.datamodel.models.map(({ name }) => name[0].toLowerCase() + name.slice(1)),
+    );
+    const rawMethods = new Set([
+      '$queryRaw',
+      '$queryRawUnsafe',
+      '$executeRaw',
+      '$executeRawUnsafe',
+      '$transaction',
+    ]);
+    // Keep Nest lifecycle methods on the service and forward delegates to the extended client.
+    return new Proxy(this, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && (models.has(property) || rawMethods.has(property))) {
+          const value = Reflect.get(instrumented, property);
+          return typeof value === 'function' ? value.bind(instrumented) : value;
+        }
+        return Reflect.get(target, property, receiver);
+      },
     });
   }
 

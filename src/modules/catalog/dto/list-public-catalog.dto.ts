@@ -1,7 +1,25 @@
+import { BeatLicenseType } from '@prisma/client';
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import {
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+  IsUUID,
+  IsEnum,
+} from 'class-validator';
 
 export class ListPublicCatalogDto {
+  @IsOptional() @IsUUID() cursor?: string;
+  @IsOptional() @IsUUID() ownerId?: string;
+  @IsOptional() @IsEnum(BeatLicenseType) licenseType?: BeatLicenseType;
+  @IsOptional() @IsIn(['free', 'under-10k', 'under-25k', 'over-25k']) priceRange?: string;
+  @IsOptional() @IsIn(['wav', 'stems', 'midi']) fileType?: string;
+  @IsOptional() @IsIn(['true', 'false']) verifiedOnly?: string;
+
   @IsOptional()
   @IsString()
   @MaxLength(120)
@@ -41,8 +59,8 @@ export class ListPublicCatalogDto {
   maxPriceCents?: number;
 
   @IsOptional()
-  @IsIn(['newest', 'oldest', 'popular'])
-  sort?: 'newest' | 'oldest' | 'popular';
+  @IsIn(['newest', 'oldest', 'popular', 'title', 'priceAsc', 'priceDesc'])
+  sort?: 'newest' | 'oldest' | 'popular' | 'title' | 'priceAsc' | 'priceDesc';
 
   @IsOptional()
   @Type(() => Number)
