@@ -11,7 +11,14 @@ export function matchesPurchaseAccessToken(
   expiresAt: Date | null,
   value?: string,
 ): boolean {
-  if (!hash || !value || !expiresAt || expiresAt.getTime() <= Date.now()) return false;
+  if (
+    !hash ||
+    !value ||
+    !expiresAt ||
+    !Number.isFinite(expiresAt.getTime()) ||
+    expiresAt.getTime() <= Date.now()
+  )
+    return false;
   const expected = Buffer.from(hash, 'utf8');
   const actual = Buffer.from(createHash('sha256').update(value).digest('hex'), 'utf8');
   return expected.length === actual.length && timingSafeEqual(expected, actual);

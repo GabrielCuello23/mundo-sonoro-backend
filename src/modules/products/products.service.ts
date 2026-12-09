@@ -529,9 +529,13 @@ export class ProductsService {
     if (!purchase || purchase.status !== 'PAID')
       throw new NotFoundException('Compra de sound kit no encontrada o aún no aprobada.');
     const ownsPurchase = Boolean(buyerId && purchase.buyerId === buyerId);
-    const tokenMatches = !purchase.buyerId && matchesPurchaseAccessToken(
-      purchase.accessTokenHash, purchase.accessTokenExpiresAt, accessToken,
-    );
+    const tokenMatches =
+      !purchase.buyerId &&
+      matchesPurchaseAccessToken(
+        purchase.accessTokenHash,
+        purchase.accessTokenExpiresAt,
+        accessToken,
+      );
     if (!ownsPurchase && !tokenMatches)
       throw new NotFoundException('Compra de sound kit no encontrada.');
     return {
@@ -556,9 +560,13 @@ export class ProductsService {
     if (!purchase || purchase.status !== DigitalPurchaseStatus.PAID || !purchase.contract)
       throw new NotFoundException('Contrato de sound kit no encontrado o aún no activo.');
     const ownsPurchase = Boolean(buyerId && purchase.buyerId === buyerId);
-    const tokenMatches = !purchase.buyerId && matchesPurchaseAccessToken(
-      purchase.accessTokenHash, purchase.accessTokenExpiresAt, accessToken,
-    );
+    const tokenMatches =
+      !purchase.buyerId &&
+      matchesPurchaseAccessToken(
+        purchase.accessTokenHash,
+        purchase.accessTokenExpiresAt,
+        accessToken,
+      );
     if (!ownsPurchase && !tokenMatches)
       throw new NotFoundException('Contrato de sound kit no encontrado.');
     return {

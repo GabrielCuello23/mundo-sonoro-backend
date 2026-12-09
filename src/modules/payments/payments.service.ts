@@ -41,7 +41,10 @@ import {
   timingSafeEqual,
 } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service';
-import { matchesPurchaseAccessToken, purchaseTokenExpiry } from '../../common/services/purchase-access-token';
+import {
+  matchesPurchaseAccessToken,
+  purchaseTokenExpiry,
+} from '../../common/services/purchase-access-token';
 import { CreateMercadoPagoPaymentDto } from './dto/create-mercadopago-payment.dto';
 import { CreateSubscriptionPaymentDto } from './dto/create-subscription-payment.dto';
 import { CreateSubscriptionOrderDto } from './dto/create-subscription-order.dto';
@@ -1515,7 +1518,13 @@ export class PaymentsService {
     });
     if (!order) throw new BadRequestException('Orden no encontrada.');
     const ownsOrder = buyerId && order.buyerId === buyerId;
-    const hasGuestAccess = !order.buyerId && matchesPurchaseAccessToken(order.guestAccessTokenHash, order.guestAccessTokenExpiresAt, accessToken);
+    const hasGuestAccess =
+      !order.buyerId &&
+      matchesPurchaseAccessToken(
+        order.guestAccessTokenHash,
+        order.guestAccessTokenExpiresAt,
+        accessToken,
+      );
     if (!ownsOrder && !hasGuestAccess) throw new NotFoundException('Compra no encontrada.');
     return {
       id: order.id,

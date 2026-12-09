@@ -94,21 +94,34 @@ export class PurchasesService {
   async claimPurchase(id: string, userId: string, accessToken: string) {
     const purchase = await this.prisma.order.findUnique({
       where: { id },
-      select: { id: true, buyerId: true, guestAccessTokenHash: true, guestAccessTokenExpiresAt: true },
+      select: {
+        id: true,
+        buyerId: true,
+        guestAccessTokenHash: true,
+        guestAccessTokenExpiresAt: true,
+      },
     });
-    if (!purchase || purchase.buyerId || !matchesPurchaseAccessToken(purchase.guestAccessTokenHash, purchase.guestAccessTokenExpiresAt, accessToken)) {
+    if (
+      !purchase ||
+      purchase.buyerId ||
+      !matchesPurchaseAccessToken(
+        purchase.guestAccessTokenHash,
+        purchase.guestAccessTokenExpiresAt,
+        accessToken,
+      )
+    ) {
       throw new NotFoundException('Compra no encontrada.');
     }
-    if (purchase.buyerId && purchase.buyerId !== userId) {
-      throw new NotFoundException('Compra no encontrada.');
-    }
-
-    if (!purchase.buyerId) {
-      await this.prisma.order.update({
-        where: { id: purchase.id },
-        data: { buyerId: userId, guestAccessTokenHash: null, guestAccessTokenExpiresAt: null },
-      });
-    }
+    const claimed = await this.prisma.order.updateMany({
+      where: {
+        id: purchase.id,
+        buyerId: null,
+        guestAccessTokenHash: purchase.guestAccessTokenHash,
+        guestAccessTokenExpiresAt: { gt: new Date() },
+      },
+      data: { buyerId: userId, guestAccessTokenHash: null, guestAccessTokenExpiresAt: null },
+    });
+    if (claimed.count !== 1) throw new NotFoundException('Compra no encontrada.');
     return this.getPurchase(id, userId);
   }
 
@@ -444,7 +457,13 @@ export class PurchasesService {
   ): asserts purchase is PurchaseRecord {
     if (!purchase) throw new NotFoundException('Compra no encontrada.');
     const ownsPurchase = Boolean(userId && purchase.buyerId === userId);
-    const hasGuestAccess = !purchase.buyerId && matchesPurchaseAccessToken(purchase.guestAccessTokenHash, purchase.guestAccessTokenExpiresAt, accessToken);
+    const hasGuestAccess =
+      !purchase.buyerId &&
+      matchesPurchaseAccessToken(
+        purchase.guestAccessTokenHash,
+        purchase.guestAccessTokenExpiresAt,
+        accessToken,
+      );
     if (!ownsPurchase && !hasGuestAccess) throw new NotFoundException('Compra no encontrada.');
   }
 
@@ -476,5 +495,4 @@ export class PurchasesService {
       })),
     };
   }
-
 }
