@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import { BeatFileRole, FileAssetKind, FileAssetStatus, OrderStatus } from '@prisma/client';
 import { PurchasesService } from './purchases.service';
 
@@ -112,6 +113,27 @@ describe('PurchasesService downloads', () => {
     prisma.order.findUnique.mockResolvedValue(accessPurchase(OrderStatus.PAID));
     await expect(createService().getPurchase('order-1', 'other-user')).rejects.toThrow();
     expect(prisma.user.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('accepts a guest token only until its expiry and never after assignment', async () => {
+    const token = 'guest-token';
+    const guest = {
+      ...accessPurchase(OrderStatus.PAID),
+      buyerId: null,
+      guestAccessTokenHash: createHash('sha256').update(token).digest('hex'),
+      guestAccessTokenExpiresAt: new Date(Date.now() + 60_000),
+    };
+    prisma.order.findUnique.mockResolvedValue(guest);
+    await expect(createService().getPurchase('order-1', undefined, token)).resolves.toMatchObject({
+      id: 'order-1',
+    });
+    prisma.order.findUnique.mockResolvedValue({
+      ...guest,
+      guestAccessTokenExpiresAt: new Date(Date.now() - 1),
+    });
+    await expect(createService().getPurchase('order-1', undefined, token)).rejects.toThrow();
+    prisma.order.findUnique.mockResolvedValue({ ...guest, buyerId: 'owner' });
+    await expect(createService().getPurchase('order-1', undefined, token)).rejects.toThrow();
   });
 
   it('rejects downloads for an unpaid order before reading delivery files', async () => {
