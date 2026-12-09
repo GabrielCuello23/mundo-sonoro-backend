@@ -29,11 +29,13 @@ export class ProducerProspectsService {
     if (contact === 'SOCIALS' || contact === 'BOTH') {
       const candidates = await this.prisma.producerProspect.findMany({
         where,
-        select: { id: true, socialLinks: true },
+        select: { id: true, socialLinks: true, youtubeChannelUrl: true, youtubeHandle: true },
       });
       where.id = {
         in: candidates
-          .filter(({ socialLinks }) => this.hasSocialLinks(socialLinks))
+          .filter(({ socialLinks, youtubeChannelUrl, youtubeHandle }) =>
+            this.hasSocialLinks(socialLinks, youtubeChannelUrl, youtubeHandle),
+          )
           .map(({ id }) => id),
       };
     }
@@ -113,7 +115,12 @@ export class ProducerProspectsService {
     };
   }
 
-  private hasSocialLinks(value: Prisma.JsonValue | null): boolean {
+  private hasSocialLinks(
+    value: Prisma.JsonValue | null,
+    youtubeChannelUrl?: string | null,
+    youtubeHandle?: string | null,
+  ): boolean {
+    if (youtubeChannelUrl || youtubeHandle) return true;
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
     return Object.values(value).some((entry) =>
       typeof entry === 'string' ? Boolean(entry.trim()) : Boolean(entry),
