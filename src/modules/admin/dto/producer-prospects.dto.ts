@@ -1,4 +1,5 @@
 import { ProducerProspectStatus } from '@prisma/client';
+import { Transform } from 'class-transformer';
 import { IsEnum, IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
 import { ListQueryDto } from '../../../common/dto/list-query.dto';
 
@@ -15,6 +16,19 @@ export class ListProducerProspectsDto extends ListQueryDto {
   @IsString()
   @MaxLength(120)
   q?: string;
+
+  @IsOptional()
+  @IsIn(['RECENT', 'MOST_PUBLISHED'])
+  sortBy?: 'RECENT' | 'MOST_PUBLISHED';
+
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) => (value === '' ? undefined : Number(value)))
+  @IsIn([7, 30, 90, 365])
+  periodDays?: number;
+
+  @IsOptional()
+  @IsIn(['ANY', 'EMAIL', 'SOCIALS', 'BOTH'])
+  contact?: 'ANY' | 'EMAIL' | 'SOCIALS' | 'BOTH';
 }
 
 export class UpdateProducerProspectStatusDto {
