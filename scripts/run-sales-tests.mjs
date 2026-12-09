@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
@@ -29,7 +29,7 @@ try {
   }
   const parsed = new URL(database);
   if (!['localhost', '127.0.0.1'].includes(parsed.hostname) || !parsed.pathname.endsWith('_sales_test')) throw new Error('Only an isolated local *_sales_test database is allowed');
-  const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: database, SALES_DATABASE_URL: database, REDIS_URL: '', RESEND_API_KEY: '', OPS_ALERT_EMAIL: '' };
+  const env = { ...process.env, NODE_ENV: 'test', DATABASE_URL: database, SALES_DATABASE_URL: database, REDIS_URL: '', RESEND_API_KEY: '', OPS_ALERT_EMAIL: '', SALES_STORAGE_BACKUP_DIR: join(work, 'objects') };
   await run('npm', ['run', 'db:generate'], env);
   await run('npm', ['run', 'db:deploy'], env);
   await run('npm', ['exec', '--', 'jest', '--config', './test/jest-sales.json', '--runInBand'], env);
@@ -39,7 +39,8 @@ try {
     await run('createdb', ['-h', '127.0.0.1', '-p', String(port), '-U', 'sales_test', 'restored_sales_test']);
     const restored = `postgresql://sales_test@127.0.0.1:${port}/restored_sales_test`;
     await run('pg_restore', ['--exit-on-error', '--no-owner', '--dbname', restored, join(work, 'sales.dump')]);
-    await run('node', ['scripts/verify-sale-restore.mjs'], { ...env, DATABASE_URL: restored });
+    await cp(join(work, 'objects'), join(work, 'restored-objects'), { recursive: true });
+    await run('node', ['scripts/verify-sale-restore.mjs'], { ...env, DATABASE_URL: restored, SALES_STORAGE_BACKUP_DIR: join(work, 'restored-objects') });
   }
 } finally {
   if (started) await run('pg_ctl', ['-D', join(work, 'pg'), '-m', 'fast', '-w', 'stop']);

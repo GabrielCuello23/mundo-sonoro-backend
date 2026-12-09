@@ -5,7 +5,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { createCipheriv, createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createServer, Server } from 'node:http';
 import { spawn, execFileSync, ChildProcess } from 'node:child_process';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import cookieParser from 'cookie-parser';
@@ -87,7 +87,7 @@ const password = 'Sales-test-only-123!';
 const origin = 'http://localhost:3000';
 const webhookSecret = 'sales-test-webhook-secret';
 const jwtSecret = 'sales-test-only-jwt-secret-32-characters';
-const browserIt = process.env.SALES_SKIP_BROWSER === "1" ? it.skip : it;
+const browserIt = process.env.SALES_SKIP_BROWSER === '1' ? it.skip : it;
 const configName = `.tsconfig-sales-test-${process.pid}.json`;
 const distName = `.next-sales-test-${process.pid}`;
 
@@ -394,6 +394,19 @@ describe('complete beat sale and recovery', () => {
     }
   });
   afterAll(async () => {
+    if (process.env.SALES_STORAGE_BACKUP_DIR) {
+      await mkdir(process.env.SALES_STORAGE_BACKUP_DIR, { recursive: true });
+      const manifest = [];
+      for (const [key, bytes] of objects) {
+        const filename = createHash('sha256').update(key).digest('hex') + '.bin';
+        await writeFile(join(process.env.SALES_STORAGE_BACKUP_DIR, filename), bytes);
+        manifest.push({ key, filename, sha256: createHash('sha256').update(bytes).digest('hex') });
+      }
+      await writeFile(
+        join(process.env.SALES_STORAGE_BACKUP_DIR, 'manifest.json'),
+        JSON.stringify(manifest),
+      );
+    }
     await browser?.close();
     if (frontend) {
       frontend.kill('SIGTERM');
@@ -498,8 +511,11 @@ describe('complete beat sale and recovery', () => {
     await webhook(paymentId, false).expect(401);
     const payment = mockPayments.get(paymentId)!;
     payment.status = 'approved';
-    await webhook(paymentId).expect(201);
-    await webhook(paymentId).expect(201);
+    await Promise.all([
+      webhook(paymentId).expect(201),
+      webhook(paymentId).expect(201),
+      webhook(paymentId).expect(201),
+    ]);
     expect((await db.order.findUniqueOrThrow({ where: { id: orderId } })).status).toBe('PAID');
     expect(await db.purchaseContract.count({ where: { orderItem: { orderId } } })).toBe(1);
     await request(app.getHttpServer())
@@ -509,12 +525,21 @@ describe('complete beat sale and recovery', () => {
   });
 
   it('rejects a provider amount, currency or reference that differs from the order', async () => {
-    for (const mismatch of [{ transaction_amount: 0.01 }, { currency_id: 'USD' }, { external_reference: 'another-order' }]) {
+    for (const mismatch of [
+      { transaction_amount: 0.01 },
+      { currency_id: 'USD' },
+      { external_reference: 'another-order' },
+    ]) {
       const response = await purchase('pending');
       Object.assign(mockPayments.get(response.body.paymentId)!, { status: 'approved' }, mismatch);
       await webhook(response.body.paymentId).expect(400);
-      expect((await db.order.findUniqueOrThrow({ where: { id: response.body.orderId } })).status).not.toBe('PAID');
-      await request(app.getHttpServer()).get(`/api/v1/purchases/${response.body.orderId}/downloads`).set('cookie', buyerCookie).expect(400);
+      expect(
+        (await db.order.findUniqueOrThrow({ where: { id: response.body.orderId } })).status,
+      ).not.toBe('PAID');
+      await request(app.getHttpServer())
+        .get(`/api/v1/purchases/${response.body.orderId}/downloads`)
+        .set('cookie', buyerCookie)
+        .expect(400);
     }
   });
 
@@ -528,6 +553,30 @@ describe('complete beat sale and recovery', () => {
         .expect(404);
       await request(app.getHttpServer()).get(`/api/v1/purchases/${id}${suffix}`).expect(404);
     }
+  });
+
+  it('grants guest delivery only with the unexpired purchase token', async () => {
+    const response = await purchase('approved', '');
+    expect(response.status).toBe(201);
+    const { orderId, purchaseAccessToken } = response.body;
+    expect(purchaseAccessToken).toBeTruthy();
+    await request(app.getHttpServer()).get(`/api/v1/purchases/${orderId}/downloads`).expect(404);
+    await request(app.getHttpServer())
+      .get(`/api/v1/purchases/${orderId}/downloads`)
+      .set('x-purchase-access-token', 'invalid')
+      .expect(404);
+    await request(app.getHttpServer())
+      .get(`/api/v1/purchases/${orderId}/downloads`)
+      .set('x-purchase-access-token', purchaseAccessToken)
+      .expect(200);
+    await db.order.update({
+      where: { id: orderId },
+      data: { guestAccessTokenExpiresAt: new Date(Date.now() - 1000) },
+    });
+    await request(app.getHttpServer())
+      .get(`/api/v1/purchases/${orderId}/downloads`)
+      .set('x-purchase-access-token', purchaseAccessToken)
+      .expect(404);
   });
 
   it('handles provider failure without granting files', async () => {
@@ -550,6 +599,13 @@ describe('complete beat sale and recovery', () => {
       .get(`/api/v1/purchases/${response.body.orderId}/downloads`)
       .set('cookie', buyerCookie)
       .expect(400);
+    expect(
+      (
+        await db.purchaseContract.findFirstOrThrow({
+          where: { orderItem: { orderId: response.body.orderId } },
+        })
+      ).status,
+    ).toBe('VOID');
   });
 
   it('guides new producers by real progress and protects the guide from buyers', async () => {
@@ -586,52 +642,60 @@ describe('complete beat sale and recovery', () => {
     expect(returning.body.share).toBe(true);
   });
 
-  browserIt('shows the paid purchase, original download and contract in the real browser', async () => {
-    const response = await purchase();
-    const context = await browser.newContext();
-    await context.addCookies([
-      { name: 'mundo_sonoro_session', value: buyerCookie.split('=')[1], url: frontendUrl },
-    ]);
-    const page = await context.newPage();
-    page.on('console', (message) => {
-      if (message.type() === 'error') console.error('Browser:', message.text());
-    });
-    page.on('response', (response) => {
-      if (response.status() >= 400) console.error('HTTP:', response.status(), response.url());
-    });
-    await page.goto(`${frontendUrl}/purchase/${response.body.orderId}`);
-    await expect(page.getByRole('link', { name: 'Descargar beat', exact: true })).toBeVisible({
-      timeout: 30_000,
-    });
-    await expect(page.locator('pre')).toContainText('Sales test license terms');
-    const download = page.getByRole('link', { name: 'Descargar beat', exact: true });
-    expect(await download.getAttribute('href')).toContain('/master.wav');
-    await context.close();
-  });
-
-  browserIt('shows no download in the browser while payment is pending or the account is different', async () => {
-    const pending = await purchase('pending');
-    const paid = await purchase();
-    for (const [id, cookie] of [
-      [pending.body.orderId, buyerCookie],
-      [paid.body.orderId, otherCookie],
-    ]) {
+  browserIt(
+    'shows the paid purchase, original download and contract in the real browser',
+    async () => {
+      const response = await purchase();
       const context = await browser.newContext();
       await context.addCookies([
-        { name: 'mundo_sonoro_session', value: cookie.split('=')[1], url: frontendUrl },
+        { name: 'mundo_sonoro_session', value: buyerCookie.split('=')[1], url: frontendUrl },
       ]);
       const page = await context.newPage();
-      await page.goto(`${frontendUrl}/purchase/${id}`);
-      await expect(
-        page.getByText(
-          id === pending.body.orderId
-            ? 'El pago todavía no está aprobado. Los archivos se habilitan después de la confirmación.'
-            : 'No pudimos encontrar esta compra o verificar tu acceso.',
-          { exact: true },
-        ),
-      ).toBeVisible({ timeout: 30_000 });
-      await expect(page.getByRole('link', { name: 'Descargar beat', exact: true })).toHaveCount(0);
+      page.on('console', (message) => {
+        if (message.type() === 'error') console.error('Browser:', message.text());
+      });
+      page.on('response', (response) => {
+        if (response.status() >= 400) console.error('HTTP:', response.status(), response.url());
+      });
+      await page.goto(`${frontendUrl}/purchase/${response.body.orderId}`);
+      await expect(page.getByRole('link', { name: 'Descargar beat', exact: true })).toBeVisible({
+        timeout: 30_000,
+      });
+      await expect(page.locator('pre')).toContainText('Sales test license terms');
+      const download = page.getByRole('link', { name: 'Descargar beat', exact: true });
+      expect(await download.getAttribute('href')).toContain('/master.wav');
       await context.close();
-    }
-  });
+    },
+  );
+
+  browserIt(
+    'shows no download in the browser while payment is pending or the account is different',
+    async () => {
+      const pending = await purchase('pending');
+      const paid = await purchase();
+      for (const [id, cookie] of [
+        [pending.body.orderId, buyerCookie],
+        [paid.body.orderId, otherCookie],
+      ]) {
+        const context = await browser.newContext();
+        await context.addCookies([
+          { name: 'mundo_sonoro_session', value: cookie.split('=')[1], url: frontendUrl },
+        ]);
+        const page = await context.newPage();
+        await page.goto(`${frontendUrl}/purchase/${id}`);
+        await expect(
+          page.getByText(
+            id === pending.body.orderId
+              ? 'El pago todavía no está aprobado. Los archivos se habilitan después de la confirmación.'
+              : 'No pudimos encontrar esta compra o verificar tu acceso.',
+            { exact: true },
+          ),
+        ).toBeVisible({ timeout: 30_000 });
+        await expect(page.getByRole('link', { name: 'Descargar beat', exact: true })).toHaveCount(
+          0,
+        );
+        await context.close();
+      }
+    },
+  );
 });
