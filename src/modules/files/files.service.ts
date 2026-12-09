@@ -20,6 +20,7 @@ import { basename, extname } from 'node:path';
 import { Readable } from 'node:stream';
 import { PrismaService } from '../../database/prisma.service';
 import { CreateUploadIntentDto } from './dto/create-upload-intent.dto';
+import { AUDIO_PREVIEW_PREFIX } from './audio-preview';
 import { FileScanQueueService } from './file-scan-queue.service';
 
 const AUDIO_FORMATS = {
@@ -261,11 +262,40 @@ export class FilesService {
     await this.getClient().send(
       new DeleteObjectCommand({ Bucket: this.bucket(), Key: asset.objectKey }),
     );
+    if (asset.previewObjectKey) await this.deleteObjectIfPresent(asset.previewObjectKey);
     await this.prisma.fileAsset.delete({ where: { id: asset.id } });
   }
 
   getClientForPresign(): S3Client {
     return this.getClient();
+  }
+
+  async publicAudioPreview(asset: FileAsset): Promise<FileAssetView> {
+    const view = this.toView(asset);
+    if (
+      asset.kind !== FileAssetKind.AUDIO ||
+      asset.status !== FileAssetStatus.READY ||
+      asset.previewObjectKey !== `${AUDIO_PREVIEW_PREFIX}${asset.ownerId}/${asset.id}.mp3` ||
+      asset.previewObjectKey === asset.objectKey
+    )
+      return { ...view, audioUrl: '' };
+    const audioUrl = await getSignedUrl(
+      this.getClient(),
+      new GetObjectCommand({
+        Bucket: this.bucket(),
+        Key: asset.previewObjectKey,
+        ResponseContentType: 'audio/mpeg',
+      }),
+      { expiresIn: this.presignTtl() },
+    );
+    return {
+      ...view,
+      originalName: 'preview.mp3',
+      extension: 'mp3',
+      mimeType: 'audio/mpeg',
+      sizeBytes: asset.previewSizeBytes ?? 0,
+      audioUrl,
+    };
   }
 
   async withUrl(asset: FileAsset): Promise<FileAssetView> {

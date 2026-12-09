@@ -189,7 +189,7 @@ export class CatalogService {
         coverAssetId: cover?.id,
         title: dto.title.trim(),
         description: dto.description?.trim() || null,
-        tags: [...new Set(dto.tags.map((tag) => tag.trim().toLowerCase()).filter(Boolean))],
+        tags: [...new Set((dto.tags ?? []).map((tag) => tag.trim().toLowerCase()).filter(Boolean))],
         genre: dto.genre?.trim() || null,
         mood: dto.mood?.trim() || null,
         bpm: dto.bpm,
@@ -274,7 +274,10 @@ export class CatalogService {
           { tags: { hasSome: [query.fileType] } },
           {
             licenses: {
-              some: { deliveryFormat: { contains: query.fileType, mode: 'insensitive' } },
+              some: {
+                enabled: true,
+                deliveryFormat: { contains: query.fileType, mode: 'insensitive' },
+              },
             },
           },
         ],
@@ -365,7 +368,7 @@ export class CatalogService {
             ? await this.files.withUrl(beat.owner.avatarAsset)
             : null;
         return {
-          ...(await this.toView(beat)),
+          ...(await this.toView(beat, true)),
           producer: {
             username: beat.owner.username ?? this.identity.slugify(beat.owner.displayName),
             displayName: beat.owner.displayName,
@@ -429,7 +432,7 @@ export class CatalogService {
         : null;
 
     return {
-      ...(await this.toView(beat)),
+      ...(await this.toView(beat, true)),
       producer: {
         username: beat.owner.username ?? this.identity.slugify(beat.owner.displayName),
         displayName: beat.owner.displayName,
@@ -1573,7 +1576,11 @@ export class CatalogService {
             : {}),
           ...(dto.tags !== undefined
             ? {
-                tags: [...new Set(dto.tags.map((tag) => tag.trim().toLowerCase()).filter(Boolean))],
+                tags: [
+                  ...new Set(
+                    (dto.tags ?? []).map((tag) => tag.trim().toLowerCase()).filter(Boolean),
+                  ),
+                ],
               }
             : {}),
           ...(dto.genre !== undefined ? { genre: dto.genre?.trim() || null } : {}),
@@ -1654,9 +1661,11 @@ export class CatalogService {
     );
   }
 
-  private async toView(beat: BeatWithAssets): Promise<BeatView> {
+  private async toView(beat: BeatWithAssets, publicPreview = false): Promise<BeatView> {
     const [audioUrl, imageUrl] = await Promise.all([
-      this.signedUrl(beat.audioAsset),
+      publicPreview
+        ? this.files.publicAudioPreview(beat.audioAsset).then((file) => file.audioUrl ?? '')
+        : this.signedUrl(beat.audioAsset),
       beat.coverAsset ? this.signedUrl(beat.coverAsset) : Promise.resolve(null),
     ]);
     const licenses = beat.licenses.map((license): BeatLicenseView => ({
@@ -1707,9 +1716,11 @@ export class CatalogService {
       updatedAt: beat.updatedAt.toISOString(),
       audio: {
         id: beat.audioAsset.id,
-        originalName: beat.audioAsset.originalName,
-        extension: beat.audioAsset.extension,
-        sizeBytes: beat.audioAsset.sizeBytes,
+        originalName: publicPreview ? 'preview.mp3' : beat.audioAsset.originalName,
+        extension: publicPreview ? 'mp3' : beat.audioAsset.extension,
+        sizeBytes: publicPreview
+          ? (beat.audioAsset.previewSizeBytes ?? 0)
+          : beat.audioAsset.sizeBytes,
         audioUrl,
       },
       cover:

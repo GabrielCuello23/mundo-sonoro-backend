@@ -5,12 +5,14 @@ import {
   GetObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
-import { FileAssetStatus, PrismaClient } from '@prisma/client';
+import { FileAssetKind, FileAssetStatus, PrismaClient } from '@prisma/client';
 import { Worker, type Job } from 'bullmq';
 import Redis from 'ioredis';
 import { FILE_SCAN_HEARTBEAT } from '../health/health.service';
 import net from 'node:net';
 import { FILE_SCAN_QUEUE, type FileScanJob } from './file-scan-queue.service';
+
+import { generateAudioPreview } from './audio-preview';
 
 const prisma = new PrismaClient();
 const redisUrl = requiredEnv('REDIS_URL');
@@ -32,7 +34,19 @@ const scanConcurrency = Number(process.env.CLAMAV_CONCURRENCY ?? 2);
 
 async function scanAsset(job: Job<FileScanJob>): Promise<void> {
   const asset = await prisma.fileAsset.findUnique({ where: { id: job.data.assetId } });
-  if (!asset || asset.status !== FileAssetStatus.SCANNING) return;
+  if (!asset) return;
+  if (job.data.previewOnly) {
+    if (
+      asset.status !== FileAssetStatus.READY ||
+      asset.kind !== FileAssetKind.AUDIO ||
+      asset.previewObjectKey
+    )
+      return;
+    const preview = await generateAudioPreview(s3, bucket, asset);
+    await prisma.fileAsset.update({ where: { id: asset.id }, data: preview });
+    return;
+  }
+  if (asset.status !== FileAssetStatus.SCANNING) return;
 
   const startedAt = Date.now();
   let antivirusDurationMs: number | undefined;
@@ -60,6 +74,8 @@ async function scanAsset(job: Job<FileScanJob>): Promise<void> {
       return;
     }
 
+    const preview =
+      asset.kind === FileAssetKind.AUDIO ? await generateAudioPreview(s3, bucket, asset) : {};
     const cleanKey = asset.objectKey.replace(/^quarantine\//, '');
     await s3.send(
       new CopyObjectCommand({
@@ -69,10 +85,10 @@ async function scanAsset(job: Job<FileScanJob>): Promise<void> {
         MetadataDirective: 'COPY',
       }),
     );
-    await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: asset.objectKey }));
     await prisma.fileAsset.update({
       where: { id: asset.id },
       data: {
+        ...preview,
         objectKey: cleanKey,
         status: FileAssetStatus.READY,
         scanEngine: 'clamav',
@@ -81,6 +97,7 @@ async function scanAsset(job: Job<FileScanJob>): Promise<void> {
         scannedAt: new Date(),
       },
     });
+    await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: asset.objectKey }));
     outcome = 'clean';
   } finally {
     console.info(

@@ -767,7 +767,7 @@ export class ProductsService {
         : null;
     const preview =
       product.previewAudioAsset?.status === FileAssetStatus.READY
-        ? await this.files.withUrl(product.previewAudioAsset)
+        ? await this.files.publicAudioPreview(product.previewAudioAsset)
         : null;
     return {
       id: product.id,
@@ -792,7 +792,7 @@ export class ProductsService {
       preview: preview ? { id: preview.id, audioUrl: preview.audioUrl ?? null } : null,
       previews: await Promise.all(
         (product.previews ?? []).map(async (item: any) => {
-          const asset = await this.files.withUrl(item.asset);
+          const asset = await this.files.publicAudioPreview(item.asset);
           return {
             id: item.id,
             label: item.label,

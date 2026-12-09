@@ -318,7 +318,7 @@ export class PlaylistsService {
   private async toBeatView(beat: any) {
     const audio =
       beat.audioAsset?.status === FileAssetStatus.READY
-        ? await this.files.withUrl(beat.audioAsset)
+        ? await this.files.publicAudioPreview(beat.audioAsset)
         : null;
     const cover =
       beat.coverAsset?.status === FileAssetStatus.READY

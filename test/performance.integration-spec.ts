@@ -220,7 +220,10 @@ describe('performance changes against PostgreSQL', () => {
     );
     await Promise.all([
       db.beatLicense.update({ where: { id: licenseIds[34] }, data: { priceCents: 90 } }),
-      db.beatLicense.update({ where: { id: alternate.id }, data: { enabled: true, priceCents: 80 } }),
+      db.beatLicense.update({
+        where: { id: alternate.id },
+        data: { enabled: true, priceCents: 80 },
+      }),
     ]);
     expect((await db.beat.findUniqueOrThrow({ where: { id: beatId } })).minimumPriceCents).toBe(80);
     await db.beatLicense.update({ where: { id: licenseIds[34] }, data: { priceCents: 35000 } });
@@ -312,7 +315,9 @@ describe('performance changes against PostgreSQL', () => {
     // A purchase access token must remain usable until the owner explicitly signs in.
     await recoverPaidPurchases(db, 'order');
     expect((await db.order.findUniqueOrThrow({ where: { id: orderIds[0] } })).buyerId).toBeNull();
-    await db.authSession.create({ data: { userId: buyerId, expiresAt: new Date(Date.now() + 60000) } });
+    await db.authSession.create({
+      data: { userId: buyerId, expiresAt: new Date(Date.now() + 60000) },
+    });
     await recoverPaidPurchases(db, 'order');
     expect((await db.order.findUniqueOrThrow({ where: { id: orderIds[0] } })).buyerId).toBe(
       buyerId,

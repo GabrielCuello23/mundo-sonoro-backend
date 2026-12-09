@@ -593,6 +593,68 @@ export class AdminService {
       }));
   }
 
+  async getProducerOnboarding(producerId: string) {
+    const [user, connection, beats] = await Promise.all([
+      this.prisma.user.findUniqueOrThrow({
+        where: { id: producerId },
+        select: {
+          displayName: true,
+          username: true,
+          bio: true,
+          emailVerifiedAt: true,
+          onboardingSharedAt: true,
+        },
+      }),
+      this.prisma.mercadoPagoConnection.findUnique({
+        where: { userId: producerId },
+        select: { id: true },
+      }),
+      this.prisma.beat.findMany({
+        where: { ownerId: producerId, status: { not: BeatStatus.ARCHIVED } },
+        orderBy: { createdAt: 'asc' },
+        select: {
+          id: true,
+          status: true,
+          scheduledAt: true,
+          audioAsset: { select: { status: true, previewObjectKey: true } },
+          licenses: { where: { enabled: true }, select: { id: true } },
+        },
+      }),
+    ]);
+    const published = beats.find(
+      (beat) =>
+        beat.status === BeatStatus.PUBLISHED &&
+        (!beat.scheduledAt || beat.scheduledAt <= new Date()) &&
+        beat.licenses.length > 0 &&
+        beat.audioAsset.status === 'READY' &&
+        beat.audioAsset.previewObjectKey,
+    );
+    const first = published ?? beats[0];
+    return {
+      profile: Boolean(
+        user.displayName.trim() && user.username && user.bio?.trim() && user.emailVerifiedAt,
+      ),
+      payments: Boolean(connection),
+      upload: Boolean(first),
+      license: Boolean(first?.licenses.length),
+      publish: Boolean(published && user.username),
+      share: Boolean(user.onboardingSharedAt),
+      beatId: first?.id ?? null,
+      storePath: user.username ? `/${user.username}` : null,
+    };
+  }
+
+  async markProducerStoreShared(producerId: string) {
+    const progress = await this.getProducerOnboarding(producerId);
+    if (!progress.publish)
+      throw new BadRequestException('Publicá un beat antes de compartir la tienda.');
+    await this.prisma.user.update({
+      where: { id: producerId },
+      data: { onboardingSharedAt: new Date() },
+    });
+    return this.getProducerOnboarding(producerId);
+  }
+
   async getProducerDashboard(producerId: string) {
     const now = new Date();
     const monthStarts = Array.from(

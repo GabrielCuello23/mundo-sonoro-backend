@@ -1477,6 +1477,13 @@ export class PaymentsService {
     const order = await this.prisma.order.findUnique({ where: { id: localPayment.orderId } });
     if (!order) return { received: true };
 
+    if (
+      Math.round(Number(response.transaction_amount) * 100) !== order.totalCents ||
+      response.currency_id !== order.currency ||
+      response.external_reference !== order.externalReference
+    ) {
+      throw new BadRequestException('El pago del proveedor no coincide con la orden.');
+    }
     const paymentStatus = this.mapPaymentStatus(response.status);
     const wasAlreadyPaid = order.status === OrderStatus.PAID;
     await this.prisma.$transaction(async (transaction) => {
@@ -1500,8 +1507,13 @@ export class PaymentsService {
       if (!wasAlreadyPaid) await this.rewards.awardReferralForPaidOrder(order.id);
       await this.receipts?.enqueue('order', order.id);
     }
-    if (paymentStatus === PaymentStatus.REFUNDED || paymentStatus === PaymentStatus.CHARGED_BACK)
+    if (paymentStatus === PaymentStatus.REFUNDED || paymentStatus === PaymentStatus.CHARGED_BACK) {
+      await this.prisma.purchaseContract.updateMany({
+        where: { orderItem: { orderId: order.id } },
+        data: { status: PurchaseContractStatus.VOID },
+      });
       await this.rewards.reverseReferralForRefundedOrder(order.id);
+    }
     return { received: true };
   }
 

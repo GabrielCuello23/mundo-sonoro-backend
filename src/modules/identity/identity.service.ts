@@ -14,6 +14,7 @@ import {
   LegalDocumentType,
   ProducerPlan,
   ProducerSubscriptionStatus,
+  Prisma,
   User,
   UserRole,
 } from '@prisma/client';
@@ -35,6 +36,21 @@ import { createFreeAccessGrantedEmail } from './email-templates/free-access-gran
 import { FilesService } from '../files/files.service';
 import { createReferralCode } from '../rewards/reward-code';
 import { addCalendarMonths } from '../subscriptions/subscription-ticket.utils';
+
+const sessionUserSelect = {
+  id: true,
+  email: true,
+  username: true,
+  displayName: true,
+  storeName: true,
+  bio: true,
+  role: true,
+  isActive: true,
+  emailVerifiedAt: true,
+  musicPreferences: true,
+  surpriseMe: true,
+} satisfies Prisma.UserSelect;
+type SessionUserRecord = Prisma.UserGetPayload<{ select: typeof sessionUserSelect }>;
 
 export interface PublicUser {
   id: string;
@@ -705,7 +721,7 @@ export class IdentityService {
       if (!payload.sub || !payload.jti) throw new Error('Missing session claims');
       const session = await this.prisma.authSession.findUnique({
         where: { id: payload.jti },
-        include: { user: true },
+        include: { user: { select: sessionUserSelect } },
       });
       if (
         !session ||
@@ -774,7 +790,7 @@ export class IdentityService {
     return { user: await this.publicUser(user), token };
   }
 
-  private sessionUser(user: User): PublicUser {
+  private sessionUser(user: SessionUserRecord): PublicUser {
     return {
       id: user.id,
       email: user.email,

@@ -290,6 +290,7 @@ model User {
   avatarAssetId                String?                        @unique @db.Uuid
   role                         UserRole                       @default(BUYER)
   musicPreferences             String[]                       @default([])
+  onboardingSharedAt           DateTime?
   savedSearches                Json                           @default("[]")
   surpriseMe                   Boolean                        @default(false)
   isActive                     Boolean                        @default(true)
@@ -560,6 +561,9 @@ model FileAsset {
   scanEngine                 String?                 @db.VarChar(80)
   scanResult                 String?                 @db.VarChar(255)
   scanError                  String?                 @db.VarChar(500)
+  previewObjectKey           String?                 @unique @db.VarChar(512)
+  previewSizeBytes           Int?
+  previewDurationSeconds     Float?
   scannedAt                  DateTime?
   createdAt                  DateTime                @default(now())
   updatedAt                  DateTime                @updatedAt

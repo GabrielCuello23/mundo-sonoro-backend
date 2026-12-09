@@ -34,7 +34,10 @@
     "db:format": "prisma format",
     "db:validate": "prisma validate",
     "db:import-youtube-prospects": "ts-node scripts/import-youtube-prospects.ts",
-    "test:performance": "jest --config ./test/jest-performance.json --runInBand"
+    "test:performance": "jest --config ./test/jest-performance.json --runInBand",
+    "previews:backfill": "ts-node scripts/backfill-audio-previews.ts",
+    "test:sales": "node scripts/run-sales-tests.mjs",
+    "ops:probe": "node scripts/check-external-health.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1169.0",
@@ -72,6 +75,7 @@
     "@nestjs/cli": "11.0.24",
     "@nestjs/schematics": "11.1.0",
     "@nestjs/testing": "11.2.7",
+    "@playwright/test": "^1.65.1",
     "@types/compression": "1.8.1",
     "@types/cookie-parser": "1.4.10",
     "@types/express": "5.0.6",

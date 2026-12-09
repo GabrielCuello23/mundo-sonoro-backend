@@ -7,6 +7,7 @@ export const FILE_SCAN_QUEUE = 'mundo-sonoro-file-scan';
 
 export interface FileScanJob {
   assetId: string;
+  previewOnly?: boolean;
 }
 
 @Injectable()
