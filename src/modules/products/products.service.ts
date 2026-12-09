@@ -18,10 +18,11 @@ import {
   ServiceOrderStatus,
   SoundKitLicenseKind,
 } from '@prisma/client';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { matchesPurchaseAccessToken } from '../../common/services/purchase-access-token';
 import { PrismaService } from '../../database/prisma.service';
 import { FilesService } from '../files/files.service';
 import { IdentityService } from '../identity/identity.service';
+import { claimVerifiedPurchases } from '../purchases/claim-verified-purchases';
 import {
   AttachDigitalProductFileDto,
   AttachDigitalProductPreviewDto,
@@ -528,12 +529,8 @@ export class ProductsService {
     if (!purchase || purchase.status !== 'PAID')
       throw new NotFoundException('Compra de sound kit no encontrada o aún no aprobada.');
     const ownsPurchase = Boolean(buyerId && purchase.buyerId === buyerId);
-    const tokenHash = accessToken ? createHash('sha256').update(accessToken).digest('hex') : '';
-    const tokenMatches = Boolean(
-      purchase.accessTokenHash &&
-      tokenHash &&
-      purchase.accessTokenHash.length === tokenHash.length &&
-      timingSafeEqual(Buffer.from(purchase.accessTokenHash), Buffer.from(tokenHash)),
+    const tokenMatches = !purchase.buyerId && matchesPurchaseAccessToken(
+      purchase.accessTokenHash, purchase.accessTokenExpiresAt, accessToken,
     );
     if (!ownsPurchase && !tokenMatches)
       throw new NotFoundException('Compra de sound kit no encontrada.');
@@ -559,12 +556,8 @@ export class ProductsService {
     if (!purchase || purchase.status !== DigitalPurchaseStatus.PAID || !purchase.contract)
       throw new NotFoundException('Contrato de sound kit no encontrado o aún no activo.');
     const ownsPurchase = Boolean(buyerId && purchase.buyerId === buyerId);
-    const tokenHash = accessToken ? createHash('sha256').update(accessToken).digest('hex') : '';
-    const tokenMatches = Boolean(
-      purchase.accessTokenHash &&
-      tokenHash &&
-      purchase.accessTokenHash.length === tokenHash.length &&
-      timingSafeEqual(Buffer.from(purchase.accessTokenHash), Buffer.from(tokenHash)),
+    const tokenMatches = !purchase.buyerId && matchesPurchaseAccessToken(
+      purchase.accessTokenHash, purchase.accessTokenExpiresAt, accessToken,
     );
     if (!ownsPurchase && !tokenMatches)
       throw new NotFoundException('Contrato de sound kit no encontrado.');
@@ -583,6 +576,7 @@ export class ProductsService {
   }
 
   async listDigitalPurchases(buyerId: string) {
+    await claimVerifiedPurchases(this.prisma, buyerId);
     const purchases = await this.prisma.digitalProductPurchase.findMany({
       where: { buyerId },
       orderBy: { createdAt: 'desc' },

@@ -26,6 +26,8 @@ import { PasswordLoginDto } from './dto/password-login.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { RegisterDto } from './dto/register.dto';
 import { EmailVerificationDto } from './dto/email-verification.dto';
+import { AdminMfaDto } from './dto/admin-mfa.dto';
+import { ResetPasswordDto } from './dto/reset-password.dto';
 import { createLoginCodeEmail } from './email-templates/login-code-email';
 import { createEmailVerificationEmail } from './email-templates/email-verification-email';
 import { createFreeAccessGrantedEmail } from './email-templates/free-access-granted-email';
@@ -194,7 +196,10 @@ export class IdentityService {
     return this.withSession(user, 'register', context);
   }
 
-  async loginWithPassword(dto: PasswordLoginDto, context?: SessionContext): Promise<AuthResult> {
+  async loginWithPassword(
+    dto: PasswordLoginDto,
+    context?: SessionContext,
+  ): Promise<AuthResult | { requiresMfa: true; challengeId: string; devCode?: string }> {
     const email = this.normalizeEmail(dto.email);
     const keys = this.rateLimitKeys('password', email, context?.ipAddress);
     await this.assertRateLimit(keys, this.config.get<number>('auth.loginMaxAttempts') ?? 5);
@@ -219,7 +224,54 @@ export class IdentityService {
       where: { id: identity.id },
       data: { lastLoginAt: new Date() },
     });
+    if (this.isAdminRole(identity.user.role)) {
+      const code = randomInt(100000, 1000000).toString();
+      const challenge = await this.prisma.adminLoginChallenge.create({
+        data: {
+          userId: identity.user.id,
+          codeHash: this.digest(code),
+          expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+        },
+      });
+      const delivery = await this.sendLoginCode(email, code);
+      return {
+        requiresMfa: true,
+        challengeId: challenge.id,
+        ...(delivery === 'development' && this.config.get<boolean>('auth.exposeDevCode')
+          ? { devCode: code }
+          : {}),
+      };
+    }
     return this.withSession(identity.user, 'password-login', context);
+  }
+
+  async verifyAdminMfa(dto: AdminMfaDto, context?: SessionContext): Promise<AuthResult> {
+    const challenge = await this.prisma.adminLoginChallenge.findUnique({
+      where: { id: dto.challengeId },
+    });
+    const now = new Date();
+    if (!challenge || challenge.consumedAt || challenge.expiresAt <= now || challenge.attempts >= 5)
+      throw new UnauthorizedException('El código es inválido o expiró');
+    if (!this.constantTimeEquals(challenge.codeHash, this.digest(dto.code))) {
+      await this.prisma.adminLoginChallenge.updateMany({
+        where: { id: challenge.id, consumedAt: null },
+        data: { attempts: { increment: 1 } },
+      });
+      throw new UnauthorizedException('El código es inválido o expiró');
+    }
+    const consumed = await this.prisma.adminLoginChallenge.updateMany({
+      where: { id: challenge.id, consumedAt: null, expiresAt: { gt: now }, attempts: { lt: 5 } },
+      data: { consumedAt: now },
+    });
+    if (consumed.count !== 1) throw new UnauthorizedException('El código es inválido o expiró');
+    const user = await this.prisma.user.findUnique({ where: { id: challenge.userId } });
+    if (!user?.isActive || !this.isAdminRole(user.role))
+      throw new UnauthorizedException('Sesión inválida');
+    return this.withSession(user, 'admin-mfa', context);
+  }
+
+  private isAdminRole(role: UserRole) {
+    return role === UserRole.ADMIN || role === UserRole.SUPERADMIN || role === UserRole.STAFF;
   }
 
   async passwordStatus(userId: string): Promise<{ hasPassword: boolean }> {
@@ -228,6 +280,31 @@ export class IdentityService {
       select: { passwordHash: true },
     });
     return { hasPassword: Boolean(identity?.passwordHash) };
+  }
+
+  async resetPassword(dto: ResetPasswordDto, context?: SessionContext): Promise<AuthResult> {
+    const email = this.normalizeEmail(dto.email);
+    const user = await this.prisma.user.findUnique({ where: { email } });
+    if (!user?.isActive || this.isAdminRole(user.role))
+      throw new UnauthorizedException('El código es inválido o expiró');
+    const verified = await this.verifyLoginCode({ email, code: dto.code }, context);
+    const passwordHash = await hash(dto.newPassword, 12);
+    await this.prisma.authIdentity.upsert({
+      where: {
+        provider_providerAccountId: { provider: AuthProvider.PASSWORD, providerAccountId: email },
+      },
+      create: {
+        userId: user.id,
+        provider: AuthProvider.PASSWORD,
+        providerAccountId: email,
+        providerEmail: email,
+        passwordHash,
+      },
+      update: { passwordHash },
+    });
+    await this.revokeAllSessions(user.id);
+    void verified;
+    return this.withSession(user, 'password-reset', context);
   }
 
   async changePassword(
@@ -277,7 +354,11 @@ export class IdentityService {
     }
 
     await this.revokeAllSessions(userId);
-    return this.withSession(user, 'password-change', context);
+    return this.withSession(
+      user,
+      this.isAdminRole(user.role) ? 'admin-mfa' : 'password-change',
+      context,
+    );
   }
 
   async requestLoginCode(
@@ -333,27 +414,62 @@ export class IdentityService {
       throw new UnauthorizedException('El código es inválido o expiró');
     }
 
-    await this.prisma.loginCode.update({
-      where: { id: latestCode.id },
+    let user = await this.prisma.user.findUnique({ where: { email } });
+    if (user && this.isAdminRole(user.role))
+      throw new UnauthorizedException('Usá contraseña y segundo factor para ingresar.');
+    if (!user && !dto.acceptedLegalDocuments)
+      throw new BadRequestException(
+        'Debés aceptar los Términos de uso y la Política de privacidad para crear una cuenta.',
+      );
+
+    const consumed = await this.prisma.loginCode.updateMany({
+      where: {
+        id: latestCode.id,
+        consumedAt: null,
+        expiresAt: { gt: new Date() },
+        attempts: { lt: this.config.get<number>('auth.codeMaxAttempts') ?? 5 },
+      },
       data: { consumedAt: new Date() },
     });
-    let user = await this.prisma.user.findUnique({ where: { email } });
+    if (consumed.count !== 1) throw new UnauthorizedException('El código es inválido o expiró');
     if (!user) {
-      user = await this.prisma.user.create({
-        data: {
-          email,
-          username: await this.uniqueUsername(email.split('@')[0], email),
-          displayName: email.split('@')[0],
-          emailVerifiedAt: new Date(),
-          identities: {
-            create: {
-              provider: AuthProvider.EMAIL_CODE,
-              providerAccountId: email,
-              providerEmail: email,
-              lastLoginAt: new Date(),
+      const username = await this.uniqueUsername(email.split('@')[0], email);
+      user = await this.prisma.$transaction(async (transaction) => {
+        const created = await transaction.user.create({
+          data: {
+            email,
+            username,
+            displayName: email.split('@')[0],
+            emailVerifiedAt: new Date(),
+            identities: {
+              create: {
+                provider: AuthProvider.EMAIL_CODE,
+                providerAccountId: email,
+                providerEmail: email,
+                lastLoginAt: new Date(),
+              },
             },
           },
-        },
+        });
+        await transaction.legalConsent.createMany({
+          data: [
+            {
+              userId: created.id,
+              document: LegalDocumentType.TERMS,
+              version: LEGAL_DOCUMENT_VERSIONS.terms,
+              ipAddress: context?.ipAddress,
+              userAgent: context?.userAgent,
+            },
+            {
+              userId: created.id,
+              document: LegalDocumentType.PRIVACY,
+              version: LEGAL_DOCUMENT_VERSIONS.privacy,
+              ipAddress: context?.ipAddress,
+              userAgent: context?.userAgent,
+            },
+          ],
+        });
+        return created;
       });
     } else {
       user = await this.prisma.user.update({
@@ -447,7 +563,11 @@ export class IdentityService {
     ]);
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new UnauthorizedException('Sesión inválida o expirada');
-    return this.withSession(user, 'email-verification', context);
+    return this.withSession(
+      user,
+      this.isAdminRole(user.role) ? 'admin-mfa' : 'email-verification',
+      context,
+    );
   }
 
   async createGoogleAuthorization(): Promise<{ url: string; state: string }> {
@@ -573,6 +693,8 @@ export class IdentityService {
       });
     }
     if (!identity.user.isActive) throw new UnauthorizedException('La cuenta está desactivada');
+    if (this.isAdminRole(identity.user.role))
+      throw new UnauthorizedException('Usá contraseña y segundo factor para ingresar.');
     return this.withSession(identity.user, 'google-login', context);
   }
 
@@ -590,6 +712,8 @@ export class IdentityService {
         throw new Error('Revoked session');
       const user = await this.prisma.user.findUnique({ where: { id: payload.sub } });
       if (!user || !user.isActive) throw new Error('Inactive user');
+      if (this.isAdminRole(user.role) && payload.reason !== 'admin-mfa')
+        throw new Error('Second factor required');
       return await this.publicUser(user);
     } catch {
       throw new UnauthorizedException('Sesión inválida o expirada');

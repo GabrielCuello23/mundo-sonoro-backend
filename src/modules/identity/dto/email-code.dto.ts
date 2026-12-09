@@ -1,4 +1,4 @@
-import { IsEmail, IsString, Length } from 'class-validator';
+import { IsBoolean, IsEmail, IsOptional, IsString, Length } from 'class-validator';
 
 export class EmailCodeRequestDto {
   @IsEmail()
@@ -12,4 +12,8 @@ export class EmailCodeVerifyDto {
   @IsString()
   @Length(6, 6)
   code!: string;
+
+  @IsOptional()
+  @IsBoolean()
+  acceptedLegalDocuments?: boolean;
 }

@@ -25,6 +25,7 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { CreateUploadIntentDto } from '../files/dto/create-upload-intent.dto';
 import { FilesService } from '../files/files.service';
 import type { AuthenticatedRequest } from '../../common/guards/session.guard';
+import { SavedSearchesDto } from './dto/saved-searches.dto';
 
 @Controller('users')
 export class UsersController {
@@ -59,6 +60,16 @@ export class UsersController {
   @Get('me')
   async getProfile(@Req() request: Request) {
     return this.users.getProfile(await this.userId(request));
+  }
+
+  @Get('me/saved-searches')
+  async getSavedSearches(@Req() request: Request) {
+    return this.users.getSavedSearches(await this.userId(request));
+  }
+
+  @Patch('me/saved-searches')
+  async saveSearches(@Req() request: Request, @Body() dto: SavedSearchesDto) {
+    return this.users.saveSearches(await this.userId(request), dto.searches);
   }
 
   @Patch('me')

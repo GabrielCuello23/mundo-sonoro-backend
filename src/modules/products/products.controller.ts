@@ -185,7 +185,7 @@ export class ServiceOrdersController {
 @Controller('digital-purchases')
 export class DigitalPurchasesController {
   constructor(private readonly products: ProductsService) {}
-  @Roles(UserRole.BUYER, UserRole.PRODUCER, UserRole.SUPERADMIN)
+  @Roles(UserRole.BUYER, UserRole.PRODUCER, UserRole.STAFF, UserRole.ADMIN, UserRole.SUPERADMIN)
   @Get('mine')
   mine(@Req() request: AuthenticatedRequest) {
     return this.products.listDigitalPurchases(request.user!.id);

@@ -5,6 +5,9 @@ export default () => ({
     apiPrefix: process.env.API_PREFIX ?? 'api/v1',
     docsPath: process.env.DOCS_PATH ?? 'docs',
     backofficeUrl: process.env.BACKOFFICE_URL ?? 'https://admin.mundosonoro.com',
+    publicSiteUrl:
+      process.env.PUBLIC_SITE_URL ??
+      (process.env.NODE_ENV === 'production' ? 'https://mundosonoro.com' : 'http://localhost:3000'),
     corsOrigins: (process.env.CORS_ORIGINS ?? 'http://localhost:3001')
       .split(',')
       .map((origin) => origin.trim())
@@ -40,6 +43,7 @@ export default () => ({
     resendApiKey: process.env.RESEND_API_KEY,
     from: process.env.EMAIL_FROM ?? 'Mundo Sonoro <onboarding@resend.dev>',
   },
+  operations: { alertEmail: process.env.OPS_ALERT_EMAIL },
   r2: {
     endpoint: process.env.R2_ENDPOINT,
     bucket: process.env.R2_BUCKET,

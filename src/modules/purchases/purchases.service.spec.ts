@@ -7,8 +7,12 @@ describe('PurchasesService downloads', () => {
     order: {
       findUnique: jest.fn(),
       findFirst: jest.fn(),
+      updateMany: jest.fn(),
     },
+    digitalProductPurchase: { updateMany: jest.fn() },
+    $transaction: jest.fn(),
     beatEvent: { create: jest.fn() },
+    user: { findUnique: jest.fn() },
   };
   const files = { withUrl: jest.fn() };
 
@@ -65,6 +69,51 @@ describe('PurchasesService downloads', () => {
     };
   }
 
+  it('allows a verified email owner to recover a paid guest purchase', async () => {
+    prisma.order.findUnique
+      .mockResolvedValueOnce({ ...accessPurchase(OrderStatus.PAID), buyerId: null })
+      .mockResolvedValueOnce({ ...accessPurchase(OrderStatus.PAID), buyerId: 'verified-user' });
+    prisma.user.findUnique.mockResolvedValue({
+      email: 'buyer@example.com',
+      emailVerifiedAt: new Date(),
+      isActive: true,
+    });
+    await expect(createService().getPurchase('order-1', 'verified-user')).resolves.toMatchObject({
+      id: 'order-1',
+    });
+    expect(prisma.order.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ buyerId: null, status: OrderStatus.PAID }),
+      }),
+    );
+  });
+
+  it.each([
+    { email: 'other@example.com', emailVerifiedAt: new Date(), isActive: true },
+    { email: 'buyer@example.com', emailVerifiedAt: null, isActive: true },
+    { email: 'buyer@example.com', emailVerifiedAt: new Date(), isActive: false },
+  ])('denies guest recovery to an unauthorized account', async (user) => {
+    prisma.order.findUnique.mockResolvedValue({
+      ...accessPurchase(OrderStatus.PAID),
+      buyerId: null,
+    });
+    prisma.user.findUnique.mockResolvedValue(user);
+    await expect(createService().getPurchase('order-1', 'other-user')).rejects.toThrow(
+      'Compra no encontrada.',
+    );
+  });
+
+  it('does not recover unpaid or assigned purchases by email', async () => {
+    prisma.order.findUnique.mockResolvedValue({
+      ...accessPurchase(OrderStatus.PENDING),
+      buyerId: null,
+    });
+    await expect(createService().getPurchase('order-1', 'other-user')).rejects.toThrow();
+    prisma.order.findUnique.mockResolvedValue(accessPurchase(OrderStatus.PAID));
+    await expect(createService().getPurchase('order-1', 'other-user')).rejects.toThrow();
+    expect(prisma.user.findUnique).not.toHaveBeenCalled();
+  });
+
   it('rejects downloads for an unpaid order before reading delivery files', async () => {
     prisma.order.findUnique.mockResolvedValue(accessPurchase(OrderStatus.PENDING));
     const service = createService();
@@ -93,6 +142,7 @@ describe('PurchasesService downloads', () => {
           title: 'Test beat',
           licenseName: 'Basic',
           includesStems: false,
+          deliveryFiles: [],
           beat: {
             audioAsset: master,
             files: [

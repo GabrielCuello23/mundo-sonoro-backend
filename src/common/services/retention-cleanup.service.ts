@@ -35,6 +35,9 @@ export class RetentionCleanupService implements OnModuleInit, OnModuleDestroy {
         this.prisma.loginCode.deleteMany({
           where: { OR: [{ expiresAt: { lt: now } }, { createdAt: { lt: oneDayAgo } }] },
         }),
+        this.prisma.adminLoginChallenge.deleteMany({
+          where: { OR: [{ expiresAt: { lt: now } }, { consumedAt: { not: null } }] },
+        }),
         this.prisma.emailVerificationCode.deleteMany({
           where: { OR: [{ expiresAt: { lt: now } }, { createdAt: { lt: oneDayAgo } }] },
         }),

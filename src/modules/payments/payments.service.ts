@@ -41,6 +41,7 @@ import {
   timingSafeEqual,
 } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service';
+import { matchesPurchaseAccessToken, purchaseTokenExpiry } from '../../common/services/purchase-access-token';
 import { CreateMercadoPagoPaymentDto } from './dto/create-mercadopago-payment.dto';
 import { CreateSubscriptionPaymentDto } from './dto/create-subscription-payment.dto';
 import { CreateSubscriptionOrderDto } from './dto/create-subscription-order.dto';
@@ -454,7 +455,7 @@ export class PaymentsService {
 
     const externalReference = `order_${randomUUID()}`;
     const orderId = randomUUID();
-    const purchaseAccessToken = buyerId ? null : this.guestPurchaseAccessToken(orderId);
+    const purchaseAccessToken = buyerId ? null : randomBytes(32).toString('base64url');
     const deliveryBeats = await this.prisma.beat.findMany({
       where: { id: { in: [...new Set(lines.map((line) => line.beatId))] } },
       include: {
@@ -523,6 +524,7 @@ export class PaymentsService {
           guestAccessTokenHash: purchaseAccessToken
             ? this.hashPurchaseAccessToken(purchaseAccessToken)
             : undefined,
+          guestAccessTokenExpiresAt: purchaseAccessToken ? purchaseTokenExpiry() : undefined,
           receiptLanguage: dto.language ?? 'es',
           items: {
             create: lines.map((line, index) => {
@@ -639,7 +641,7 @@ export class PaymentsService {
         await this.activateContracts(order.id);
         await this.lockExclusivePurchases(order.id);
         await this.rewards.awardReferralForPaidOrder(order.id);
-        await this.sendOrderReceipt(order.id, purchaseAccessToken ?? undefined);
+        await this.sendOrderReceipt(order.id);
       }
       return {
         orderId: order.id,
@@ -722,6 +724,7 @@ export class PaymentsService {
         buyerId: buyerId ?? undefined,
         buyerEmail: dto.buyerEmail.trim().toLowerCase(),
         idempotencyKey,
+        receiptLanguage: dto.language ?? 'es',
         currency: this.config.get<string>('mercadopago.currencyId') ?? 'ARS',
         priceCents: license.priceCents,
         licenseId: license.id,
@@ -735,6 +738,7 @@ export class PaymentsService {
         accessTokenHash: purchaseAccessToken
           ? this.hashPurchaseAccessToken(purchaseAccessToken)
           : undefined,
+        accessTokenExpiresAt: purchaseAccessToken ? purchaseTokenExpiry() : undefined,
         contract: {
           create: {
             status: PurchaseContractStatus.PENDING,
@@ -808,6 +812,7 @@ export class PaymentsService {
           where: { purchaseId: purchase.id },
           data: { status: PurchaseContractStatus.ACTIVE, acceptedAt: new Date() },
         });
+      if (purchaseStatus === DigitalPurchaseStatus.PAID) await this.sendDigitalReceipt(purchase.id);
       return {
         digitalProductPurchaseId: purchase.id,
         digitalProductLicenseId: license.id,
@@ -1379,6 +1384,8 @@ export class PaymentsService {
           where: { purchaseId: digitalPurchase.id },
           data: { status: PurchaseContractStatus.ACTIVE, acceptedAt: new Date() },
         });
+      if (purchaseStatus === DigitalPurchaseStatus.PAID)
+        await this.sendDigitalReceipt(digitalPurchase.id);
       if (
         purchaseStatus === DigitalPurchaseStatus.REFUNDED ||
         purchaseStatus === DigitalPurchaseStatus.CANCELLED
@@ -1484,10 +1491,7 @@ export class PaymentsService {
       await this.activateContracts(order.id);
       await this.lockExclusivePurchases(order.id);
       if (!wasAlreadyPaid) await this.rewards.awardReferralForPaidOrder(order.id);
-      await this.sendOrderReceipt(
-        order.id,
-        order.buyerId ? undefined : this.guestPurchaseAccessToken(order.id),
-      );
+      await this.sendOrderReceipt(order.id);
     }
     if (paymentStatus === PaymentStatus.REFUNDED || paymentStatus === PaymentStatus.CHARGED_BACK)
       await this.rewards.reverseReferralForRefundedOrder(order.id);
@@ -1501,6 +1505,7 @@ export class PaymentsService {
         id: true,
         buyerId: true,
         guestAccessTokenHash: true,
+        guestAccessTokenExpiresAt: true,
         status: true,
         currency: true,
         totalCents: true,
@@ -1510,7 +1515,7 @@ export class PaymentsService {
     });
     if (!order) throw new BadRequestException('Orden no encontrada.');
     const ownsOrder = buyerId && order.buyerId === buyerId;
-    const hasGuestAccess = this.matchesPurchaseAccessToken(order.guestAccessTokenHash, accessToken);
+    const hasGuestAccess = !order.buyerId && matchesPurchaseAccessToken(order.guestAccessTokenHash, order.guestAccessTokenExpiresAt, accessToken);
     if (!ownsOrder && !hasGuestAccess) throw new NotFoundException('Compra no encontrada.');
     return {
       id: order.id,
@@ -1855,19 +1860,89 @@ export class PaymentsService {
     return createHash('sha256').update(value).digest('hex');
   }
 
-  private guestPurchaseAccessToken(orderId: string): string {
-    const secret = this.config.getOrThrow<string>('auth.jwtSecret');
-    return createHmac('sha256', secret).update(`guest-purchase:${orderId}`).digest('base64url');
-  }
-
-  private async sendOrderReceipt(orderId: string, accessToken?: string): Promise<void> {
+  async sendDigitalReceipt(id: string): Promise<void> {
     const apiKey = this.config.get<string>('email.resendApiKey');
     if (!apiKey) return;
+    const purchase = await this.prisma.digitalProductPurchase.findUnique({
+      where: { id },
+      include: { product: { select: { title: true } }, contract: { select: { status: true } } },
+    });
+    if (
+      !purchase ||
+      purchase.status !== DigitalPurchaseStatus.PAID ||
+      purchase.receiptEmailSentAt ||
+      purchase.contract?.status !== PurchaseContractStatus.ACTIVE
+    )
+      return;
+    const copy: Record<string, { subject: string; text: string }> = {
+      es: {
+        subject: 'Tu sound kit está listo',
+        text: 'Para acceder a tu compra, iniciá sesión con un código enviado al email que usaste al comprar.',
+      },
+      en: {
+        subject: 'Your sound kit is ready',
+        text: 'To access your purchase, sign in using a code sent to the email used at checkout.',
+      },
+      pt: {
+        subject: 'Seu sound kit está pronto',
+        text: 'Para acessar sua compra, entre com um código enviado ao email usado na compra.',
+      },
+      it: {
+        subject: 'Il tuo sound kit è pronto',
+        text: 'Per accedere al tuo acquisto, usa un codice inviato all’email utilizzata per acquistare.',
+      },
+      de: {
+        subject: 'Dein Sound-Kit ist bereit',
+        text: 'Melde dich mit einem Code an, der an die beim Kauf verwendete E-Mail-Adresse gesendet wird.',
+      },
+      fr: {
+        subject: 'Votre sound kit est prêt',
+        text: 'Pour accéder à votre achat, connectez-vous avec un code envoyé à l’adresse utilisée lors de l’achat.',
+      },
+    };
+    const localized = copy[purchase.receiptLanguage] ?? copy.es;
+    const siteUrl = this.config.get<string>('app.publicSiteUrl') ?? 'http://localhost:3000/';
+    const url = new URL('/purchases', siteUrl).toString();
+    try {
+      const response = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          'Idempotency-Key': `digital-receipt/${id}`,
+        },
+        signal: AbortSignal.timeout(10000),
+        body: JSON.stringify({
+          from: this.config.getOrThrow<string>('email.from'),
+          to: [purchase.buyerEmail],
+          subject: localized.subject,
+          text: `${purchase.product.title}\n\n${localized.text}\n${url}`,
+        }),
+      });
+      if (!response.ok) throw new Error(`Resend respondió ${response.status}`);
+      await this.prisma.digitalProductPurchase.update({
+        where: { id },
+        data: { receiptEmailSentAt: new Date() },
+      });
+    } catch (error) {
+      this.logger.warn(
+        `No se pudo enviar el recibo del kit ${id}: ${error instanceof Error ? error.message : 'error desconocido'}`,
+      );
+    }
+  }
+
+  async sendOrderReceipt(orderId: string): Promise<void> {
+    const apiKey = this.config.get<string>('email.resendApiKey');
+    if (!apiKey) {
+      this.logger.warn(`Recibo pendiente para la orden ${orderId}: email no configurado`);
+      return;
+    }
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
       select: {
         id: true,
         buyerEmail: true,
+        buyerId: true,
         currency: true,
         totalCents: true,
         status: true,
@@ -1879,11 +1954,17 @@ export class PaymentsService {
       },
     });
     if (!order || order.status !== OrderStatus.PAID || order.receiptEmailSentAt) return;
+    if (
+      !order.items.length ||
+      order.items.some((item) => item.contract?.status !== PurchaseContractStatus.ACTIVE)
+    ) {
+      this.logger.warn(`Recibo pendiente para la orden ${orderId}: contrato no activado`);
+      return;
+    }
 
     try {
-      const siteUrl = this.config.get<string>('auth.successRedirect') ?? 'http://localhost:3000/';
+      const siteUrl = this.config.get<string>('app.publicSiteUrl') ?? 'http://localhost:3000/';
       const purchaseUrl = new URL(`/purchase/${order.id}`, siteUrl);
-      if (accessToken) purchaseUrl.searchParams.set('token', accessToken);
       const copy: Record<
         string,
         {
@@ -1892,6 +1973,7 @@ export class PaymentsService {
           intro: string;
           portal: string;
           help: string;
+          recovery: string;
           locale: string;
         }
       > = {
@@ -1901,6 +1983,7 @@ export class PaymentsService {
           intro: 'Recibimos tu pago de',
           portal: 'Ver mi compra',
           help: 'Si falta algún archivo, respondé este correo para que podamos ayudarte.',
+          recovery: 'Para acceder, iniciá sesión con un código enviado al email de esta compra.',
           locale: 'es-AR',
         },
         en: {
@@ -1909,6 +1992,7 @@ export class PaymentsService {
           intro: 'We received your payment of',
           portal: 'View my purchase',
           help: 'If any file is missing, reply to this email and we will help.',
+          recovery: 'To access it, sign in with a code sent to the email used for this purchase.',
           locale: 'en-US',
         },
         pt: {
@@ -1917,6 +2001,7 @@ export class PaymentsService {
           intro: 'Recebemos seu pagamento de',
           portal: 'Ver minha compra',
           help: 'Se algum arquivo estiver faltando, responda a este e-mail para receber ajuda.',
+          recovery: 'Para acessar, entre com um código enviado ao email usado nesta compra.',
           locale: 'pt-BR',
         },
         it: {
@@ -1925,6 +2010,7 @@ export class PaymentsService {
           intro: 'Abbiamo ricevuto il pagamento di',
           portal: 'Vedi il mio acquisto',
           help: 'Se manca qualche file, rispondi a questa e-mail e ti aiuteremo.',
+          recovery: 'Per accedere, usa un codice inviato all’email utilizzata per questo acquisto.',
           locale: 'it-IT',
         },
         de: {
@@ -1933,6 +2019,8 @@ export class PaymentsService {
           intro: 'Wir haben deine Zahlung über',
           portal: 'Meinen Einkauf ansehen',
           help: 'Falls eine Datei fehlt, antworte auf diese E-Mail und wir helfen dir.',
+          recovery:
+            'Melde dich mit einem Code an, der an die beim Kauf verwendete E-Mail-Adresse gesendet wird.',
           locale: 'de-DE',
         },
         fr: {
@@ -1941,6 +2029,8 @@ export class PaymentsService {
           intro: 'Nous avons reçu votre paiement de',
           portal: 'Voir mon achat',
           help: 'S’il manque un fichier, répondez à cet e-mail et nous vous aiderons.',
+          recovery:
+            'Pour y accéder, connectez-vous avec un code envoyé à l’adresse email utilisée pour cet achat.',
           locale: 'fr-FR',
         },
       };
@@ -1960,13 +2050,18 @@ export class PaymentsService {
       }).format(order.totalCents / 100);
       const response = await fetch('https://api.resend.com/emails', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          'Idempotency-Key': `receipt/${order.id}`,
+        },
+        signal: AbortSignal.timeout(10000),
         body: JSON.stringify({
           from: this.config.getOrThrow<string>('email.from'),
           to: [order.buyerEmail],
           subject: localized.subject,
-          text: `${localized.intro} ${amount}. ${localized.portal}: ${purchaseUrl.toString()}`,
-          html: `<div style="font-family:Arial,sans-serif;color:#171b11;max-width:600px;margin:0 auto;padding:32px"><h1>${localized.heading}</h1><p>${localized.intro} <strong>${amount}</strong>.</p><ul>${itemList}</ul><p><a href="${escapeHtml(purchaseUrl.toString())}" style="display:inline-block;background:#d8fa6d;color:#0b0d0b;padding:14px 22px;border-radius:999px;text-decoration:none;font-weight:bold">${localized.portal}</a></p><p style="font-size:12px;color:#626a57">Orden ${order.id}. ${localized.help}</p></div>`,
+          text: `${localized.intro} ${amount}. ${localized.portal}: ${purchaseUrl.toString()}${order.buyerId ? '' : `\n${localized.recovery}`}`,
+          html: `<div style="font-family:Arial,sans-serif;color:#171b11;max-width:600px;margin:0 auto;padding:32px"><h1>${localized.heading}</h1><p>${localized.intro} <strong>${amount}</strong>.</p><ul>${itemList}</ul><p><a href="${escapeHtml(purchaseUrl.toString())}" style="display:inline-block;background:#d8fa6d;color:#0b0d0b;padding:14px 22px;border-radius:999px;text-decoration:none;font-weight:bold">${localized.portal}</a></p>${order.buyerId ? '' : `<p>${localized.recovery}</p>`}<p style="font-size:12px;color:#626a57">Orden ${order.id}. ${localized.help}</p></div>`,
         }),
       });
       if (!response.ok) throw new Error(`Resend respondió ${response.status}`);
@@ -2021,13 +2116,6 @@ export class PaymentsService {
     const timestampMs = Number(timestamp) * 1000;
     if (!Number.isFinite(timestampMs) || Math.abs(Date.now() - timestampMs) > 5 * 60 * 1000)
       throw new UnauthorizedException('La firma de webhook expiró.');
-  }
-
-  private matchesPurchaseAccessToken(hash: string | null, value?: string): boolean {
-    if (!hash || !value) return false;
-    const expected = Buffer.from(hash, 'utf8');
-    const received = Buffer.from(this.hashPurchaseAccessToken(value), 'utf8');
-    return expected.length === received.length && timingSafeEqual(expected, received);
   }
 
   private mercadoPagoPayment(accessToken: string) {

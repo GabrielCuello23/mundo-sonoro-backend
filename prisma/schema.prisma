@@ -290,6 +290,7 @@ model User {
   avatarAssetId                String?                        @unique @db.Uuid
   role                         UserRole                       @default(BUYER)
   musicPreferences             String[]                       @default([])
+  savedSearches                Json                           @default("[]")
   surpriseMe                   Boolean                        @default(false)
   isActive                     Boolean                        @default(true)
   emailVerifiedAt              DateTime?
@@ -518,6 +519,18 @@ model LoginCode {
   @@map("login_codes")
 }
 
+model AdminLoginChallenge {
+  id String @id @default(uuid()) @db.Uuid
+  userId String @db.Uuid
+  codeHash String @db.VarChar(255)
+  expiresAt DateTime
+  consumedAt DateTime?
+  attempts Int @default(0)
+  createdAt DateTime @default(now())
+  @@index([expiresAt])
+  @@map("admin_login_challenges")
+}
+
 model EmailVerificationCode {
   id         String    @id @default(uuid()) @db.Uuid
   userId     String    @db.Uuid
@@ -741,6 +754,9 @@ model DigitalProductPurchase {
   providerPaymentId       String?                  @unique @db.VarChar(120)
   idempotencyKey          String?                  @unique @db.VarChar(128)
   accessTokenHash         String?                  @unique @db.VarChar(64)
+  accessTokenExpiresAt    DateTime?
+  receiptEmailSentAt      DateTime?
+  receiptLanguage         String                   @default("es") @db.VarChar(5)
   createdAt               DateTime                 @default(now())
   updatedAt               DateTime                 @updatedAt
   product                 DigitalProduct           @relation(fields: [productId], references: [id], onDelete: Restrict)
@@ -1203,6 +1219,7 @@ model Order {
   externalReference    String              @unique @db.VarChar(120)
   idempotencyKey       String?             @unique @db.VarChar(128)
   guestAccessTokenHash String?             @unique @db.VarChar(64)
+  guestAccessTokenExpiresAt DateTime?
   receiptEmailSentAt   DateTime?
   receiptLanguage      String              @default("es") @db.VarChar(2)
   createdAt            DateTime            @default(now())

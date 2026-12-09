@@ -8,6 +8,7 @@ import {
 import { FileAssetStatus, PrismaClient } from '@prisma/client';
 import { Worker, type Job } from 'bullmq';
 import Redis from 'ioredis';
+import { FILE_SCAN_HEARTBEAT } from '../health/health.service';
 import net from 'node:net';
 import { FILE_SCAN_QUEUE, type FileScanJob } from './file-scan-queue.service';
 
@@ -187,6 +188,16 @@ const worker = new Worker<FileScanJob>(FILE_SCAN_QUEUE, scanAsset, {
   concurrency: Number.isInteger(scanConcurrency) && scanConcurrency > 0 ? scanConcurrency : 2,
 });
 
+// A short-lived heartbeat distinguishes a connected API from a running scan worker.
+const heartbeat = () => {
+  if (!worker.isRunning() || redis.status !== 'ready') return;
+  void redis.set(FILE_SCAN_HEARTBEAT, '1', 'EX', 60).catch((error: unknown) => {
+    console.error('No se pudo actualizar el estado del worker:', error);
+  });
+};
+worker.on('ready', heartbeat);
+const heartbeatTimer = setInterval(heartbeat, 15_000);
+
 worker.on('failed', (job, error) => {
   if (job && job.attemptsMade < (job.opts.attempts ?? 1)) return;
   void markFailed(job, error).catch((failure) => {
@@ -196,6 +207,7 @@ worker.on('failed', (job, error) => {
 worker.on('error', (error) => console.error('Error del worker de análisis:', error));
 
 async function shutdown(): Promise<void> {
+  clearInterval(heartbeatTimer);
   await worker.close();
   await redis.quit();
   await prisma.$disconnect();

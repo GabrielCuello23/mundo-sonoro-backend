@@ -17,6 +17,22 @@ export class UsersService {
     private readonly files: FilesService,
   ) {}
 
+  async getSavedSearches(userId: string) {
+    const user = await this.prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+      select: { savedSearches: true },
+    });
+    return user.savedSearches;
+  }
+
+  async saveSearches(
+    userId: string,
+    searches: Array<{ id: string; label: string; query: string; genre: string; createdAt: string }>,
+  ) {
+    await this.prisma.user.update({ where: { id: userId }, data: { savedSearches: searches } });
+    return searches;
+  }
+
   async listUsers(query: { q?: string; page?: number; pageSize?: number } = {}) {
     const page = Math.max(1, query.page ?? 1);
     const pageSize = Math.min(50, Math.max(1, query.pageSize ?? 10));

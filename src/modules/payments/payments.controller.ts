@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Headers,
+  Logger,
   Param,
   ParseUUIDPipe,
   Post,
@@ -23,6 +24,8 @@ import { PaymentsService } from './payments.service';
 
 @Controller('payments')
 export class PaymentsController {
+  private readonly logger = new Logger(PaymentsController.name);
+
   constructor(private readonly payments: PaymentsService) {}
 
   @Get('mercadopago/connect')
@@ -117,13 +120,26 @@ export class PaymentsController {
 
   @Public()
   @Post('mercadopago/webhook')
-  processMercadoPagoWebhook(
+  async processMercadoPagoWebhook(
     @Body() body: Record<string, unknown>,
     @Query() query: Record<string, unknown>,
     @Headers('x-signature') signature?: string,
     @Headers('x-request-id') requestId?: string,
   ) {
-    return this.payments.processMercadoPagoWebhook(body, query, signature, requestId);
+    const reference = requestId?.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 100) || 'missing';
+    try {
+      const result = await this.payments.processMercadoPagoWebhook(
+        body,
+        query,
+        signature,
+        requestId,
+      );
+      this.logger.log(`Webhook Mercado Pago procesado: request ${reference}`);
+      return result;
+    } catch (error) {
+      this.logger.warn(`Webhook Mercado Pago fallido: request ${reference}`);
+      throw error;
+    }
   }
 
   @Public()

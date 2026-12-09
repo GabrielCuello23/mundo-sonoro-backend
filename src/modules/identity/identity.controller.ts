@@ -10,6 +10,8 @@ import { ChangePasswordDto } from './dto/change-password.dto';
 import { PasswordLoginDto } from './dto/password-login.dto';
 import { RegisterDto } from './dto/register.dto';
 import { IdentityService, type SessionContext } from './identity.service';
+import { AdminMfaDto } from './dto/admin-mfa.dto';
+import { ResetPasswordDto } from './dto/reset-password.dto';
 
 @ApiTags('identity')
 @Controller('auth')
@@ -40,6 +42,20 @@ export class IdentityController {
     @Res({ passthrough: true }) response: Response,
   ) {
     const result = await this.identity.loginWithPassword(dto, this.sessionContext(request));
+    if ('requiresMfa' in result) return result;
+    this.setSessionCookie(response, result.token);
+    return { user: result.user };
+  }
+
+  @Public()
+  @Post('login/admin-mfa')
+  @HttpCode(HttpStatus.OK)
+  async verifyAdminMfa(
+    @Body() dto: AdminMfaDto,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const result = await this.identity.verifyAdminMfa(dto, this.sessionContext(request));
     this.setSessionCookie(response, result.token);
     return { user: result.user };
   }
@@ -47,6 +63,19 @@ export class IdentityController {
   @Get('password/status')
   passwordStatus(@Req() request: AuthenticatedRequest) {
     return this.identity.passwordStatus(request.user!.id);
+  }
+
+  @Public()
+  @Post('login/password/reset')
+  @HttpCode(HttpStatus.OK)
+  async resetPassword(
+    @Body() dto: ResetPasswordDto,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const result = await this.identity.resetPassword(dto, this.sessionContext(request));
+    this.setSessionCookie(response, result.token);
+    return { user: result.user };
   }
 
   @Post('password/change')

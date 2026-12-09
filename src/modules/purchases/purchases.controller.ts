@@ -24,7 +24,7 @@ export class PurchasesController {
   constructor(private readonly purchases: PurchasesService) {}
 
   @Get()
-  @Roles(UserRole.BUYER)
+  @Roles(UserRole.BUYER, UserRole.PRODUCER, UserRole.STAFF, UserRole.ADMIN, UserRole.SUPERADMIN)
   list(@Req() request: AuthenticatedRequest, @Query() query: ListPurchasesDto) {
     return this.purchases.listForUser(request.user!.id, query.page, query.pageSize);
   }

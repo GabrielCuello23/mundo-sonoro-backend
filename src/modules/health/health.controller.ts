@@ -11,4 +11,10 @@ export class HealthController {
   getStatus() {
     return this.healthService.getStatus();
   }
+
+  @Public()
+  @Get('live')
+  getLiveness() {
+    return this.healthService.getLiveness();
+  }
 }

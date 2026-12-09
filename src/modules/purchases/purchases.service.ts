@@ -1,9 +1,10 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { BeatFileRole, FileAssetStatus, OrderStatus, Prisma } from '@prisma/client';
-import { createHash, timingSafeEqual } from 'node:crypto';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { PrismaService } from '../../database/prisma.service';
+import { matchesPurchaseAccessToken } from '../../common/services/purchase-access-token';
 import { FilesService } from '../files/files.service';
+import { claimVerifiedPurchases } from './claim-verified-purchases';
 
 const purchaseInclude = {
   items: {
@@ -58,6 +59,7 @@ export class PurchasesService {
   ) {}
 
   async listForUser(userId: string, page: number, pageSize: number) {
+    await claimVerifiedPurchases(this.prisma, userId);
     const skip = (page - 1) * pageSize;
     const [total, purchases] = await this.prisma.$transaction([
       this.prisma.order.count({ where: { buyerId: userId } }),
@@ -77,10 +79,14 @@ export class PurchasesService {
   }
 
   async getPurchase(id: string, userId?: string, accessToken?: string) {
-    const purchase = await this.prisma.order.findUnique({
+    let purchase = await this.prisma.order.findUnique({
       where: { id },
       include: purchaseInclude,
     });
+    if (purchase && !purchase.buyerId && purchase.status === OrderStatus.PAID && userId) {
+      await claimVerifiedPurchases(this.prisma, userId);
+      purchase = await this.prisma.order.findUnique({ where: { id }, include: purchaseInclude });
+    }
     this.assertAccess(purchase, userId, accessToken);
     return this.serialize(purchase);
   }
@@ -88,9 +94,9 @@ export class PurchasesService {
   async claimPurchase(id: string, userId: string, accessToken: string) {
     const purchase = await this.prisma.order.findUnique({
       where: { id },
-      select: { id: true, buyerId: true, guestAccessTokenHash: true },
+      select: { id: true, buyerId: true, guestAccessTokenHash: true, guestAccessTokenExpiresAt: true },
     });
-    if (!purchase || !this.matchesAccessToken(purchase.guestAccessTokenHash, accessToken)) {
+    if (!purchase || purchase.buyerId || !matchesPurchaseAccessToken(purchase.guestAccessTokenHash, purchase.guestAccessTokenExpiresAt, accessToken)) {
       throw new NotFoundException('Compra no encontrada.');
     }
     if (purchase.buyerId && purchase.buyerId !== userId) {
@@ -100,7 +106,7 @@ export class PurchasesService {
     if (!purchase.buyerId) {
       await this.prisma.order.update({
         where: { id: purchase.id },
-        data: { buyerId: userId, guestAccessTokenHash: null },
+        data: { buyerId: userId, guestAccessTokenHash: null, guestAccessTokenExpiresAt: null },
       });
     }
     return this.getPurchase(id, userId);
@@ -438,7 +444,7 @@ export class PurchasesService {
   ): asserts purchase is PurchaseRecord {
     if (!purchase) throw new NotFoundException('Compra no encontrada.');
     const ownsPurchase = Boolean(userId && purchase.buyerId === userId);
-    const hasGuestAccess = this.matchesAccessToken(purchase.guestAccessTokenHash, accessToken);
+    const hasGuestAccess = !purchase.buyerId && matchesPurchaseAccessToken(purchase.guestAccessTokenHash, purchase.guestAccessTokenExpiresAt, accessToken);
     if (!ownsPurchase && !hasGuestAccess) throw new NotFoundException('Compra no encontrada.');
   }
 
@@ -471,14 +477,4 @@ export class PurchasesService {
     };
   }
 
-  private matchesAccessToken(hash: string | null, value?: string): boolean {
-    if (!hash || !value) return false;
-    const expected = Buffer.from(hash, 'utf8');
-    const received = Buffer.from(this.hashAccessToken(value.trim()), 'utf8');
-    return expected.length === received.length && timingSafeEqual(expected, received);
-  }
-
-  private hashAccessToken(value: string): string {
-    return createHash('sha256').update(value).digest('hex');
-  }
 }
