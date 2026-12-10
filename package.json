@@ -35,9 +35,10 @@
     "db:validate": "prisma validate",
     "db:import-youtube-prospects": "ts-node scripts/import-youtube-prospects.ts",
     "test:performance": "jest --config ./test/jest-performance.json --runInBand",
-    "previews:backfill": "ts-node scripts/backfill-audio-previews.ts",
+    "previews:backfill": "node dist/modules/files/backfill-audio-previews.js",
     "test:sales": "node scripts/run-sales-tests.mjs",
-    "ops:probe": "node scripts/check-external-health.mjs"
+    "ops:probe": "node scripts/check-external-health.mjs",
+    "ops:verify-backup": "node scripts/verify-server-backup.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1169.0",

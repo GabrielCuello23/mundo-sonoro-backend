@@ -19,7 +19,24 @@ describe('App health (e2e)', () => {
     await app.close();
   });
 
-  it('GET /api/v1/health', () => request(app.getHttpServer()).get('/api/v1/health').expect(200));
+  it('GET /api/v1/health/live reports process liveness', () =>
+    request(app.getHttpServer())
+      .get('/api/v1/health/live')
+      .expect(200)
+      .expect(({ body }) => {
+        expect(body).toMatchObject({ status: 'ok', service: 'mundo-sonoro-api' });
+      }));
+
+  it('GET /api/v1/health reports readiness consistently with its dependency checks', () =>
+    request(app.getHttpServer())
+      .get('/api/v1/health')
+      .expect(({ status, body }) => {
+        expect([200, 503]).toContain(status);
+        const dependencies = Object.values(body.dependencies as Record<string, string>);
+        expect(dependencies.length).toBeGreaterThan(0);
+        expect(body.status).toBe(status === 200 ? 'ok' : 'unavailable');
+        expect(dependencies.every((value) => value === 'ok')).toBe(status === 200);
+      }));
 
   it('GET /api/v1/users/me is registered and requires a session', () =>
     request(app.getHttpServer()).get('/api/v1/users/me').expect(401));

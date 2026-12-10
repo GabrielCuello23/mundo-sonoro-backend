@@ -81,6 +81,16 @@ Para consultar una compra anónima, enviar el token únicamente en el header `x-
 
 Para enviar a usuarios reales hay que configurar `RESEND_API_KEY` y usar en `EMAIL_FROM` una dirección de un dominio verificado dentro de Resend. El remitente de prueba `onboarding@resend.dev` está limitado por Resend y no sirve para un envío general a cuentas como Yopmail.
 
+## Descubrimiento de productores en YouTube
+
+El SuperAdmin puede ejecutar búsquedas desde **Prospectos de YouTube** (`/youtube-producers`). Se configuran el tipo de beat o artista, el rango de publicación y hasta 50 resultados por ejecución. Las fechas incluyen ambos días completos en UTC. Se usa la [API de búsqueda de YouTube](https://developers.google.com/youtube/data/reference/rest/v3/search/list), ordenando por fecha; los resultados no garantizan cubrir todos los videos de YouTube ni clasifican automáticamente el género musical.
+
+Para habilitarlo, aplicar las migraciones con `npm run db:deploy`, configurar `YOUTUBE_API_KEY` en el entorno del backend y habilitar YouTube Data API v3 en el proyecto de Google correspondiente. La clave permanece en el servidor. Reiniciar la API después de configurar el entorno; sin la clave, la consulta de productores existentes sigue disponible y la interfaz explica por qué no se pueden iniciar búsquedas.
+
+`POST /api/v1/admin/youtube-producers/searches` acepta `{ "beatType": "boom bap", "dateFrom": "2026-11-01", "dateTo": "2026-11-30", "maxResults": 25 }` y devuelve `202` con una ejecución persistida. `GET` sobre la misma ruta devuelve disponibilidad e historial de las diez últimas ejecuciones. Ambos endpoints requieren `SUPERADMIN`, sesión y las protecciones habituales del backend. El proceso corre dentro de la API, con solicitudes acotadas por timeout; una ejecución interrumpida por reinicio queda como fallida al consultar o iniciar búsquedas después de diez minutos. Puede volver a ejecutarse sin duplicar los videos reconocidos.
+
+Solo se permite una búsqueda activa entre todas las instancias de la API. La importación del lote es transaccional; el historial muestra videos encontrados, videos nuevos y productores nuevos, o un error sin detalles sensibles. Los canales se identifican por su ID o URL/handle conocido, no solo por su nombre. Los emails públicos de la descripción del canal se agregan a los existentes; las notas y el estado comercial se conservan. Los videos importados previamente mantienen sus números de fila y el nuevo descubrimiento no necesita inventarlos. El tipo guardado en cada video representa el término de su primera búsqueda, no una clasificación verificada.
+
 ## Comandos principales
 
 | Comando | Uso |

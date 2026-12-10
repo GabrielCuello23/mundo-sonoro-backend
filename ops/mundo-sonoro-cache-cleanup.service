@@ -1,0 +1,14 @@
+[Unit]
+Description=Clean unused Mundo Sonoro Docker build cache older than 24 hours
+After=docker.service
+OnFailure=mundo-sonoro-cache-cleanup-alert.service
+
+[Service]
+Type=oneshot
+UMask=0077
+Nice=19
+IOSchedulingClass=idle
+ExecCondition=/usr/bin/systemctl --quiet is-active docker.service
+ExecStart=/usr/bin/flock --nonblock --conflict-exit-code 75 /run/lock/mundo-sonoro-cache-cleanup.lock /usr/bin/node /opt/mundo-sonoro-ops/clean-build-cache.cjs
+SuccessExitStatus=75
+TimeoutStartSec=20min

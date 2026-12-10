@@ -1,0 +1,9 @@
+[Unit]
+Description=Notify failed Mundo Sonoro build cache cleanup
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/node /opt/mundo-sonoro-ops/operations.cjs cache-cleanup-failure
+TimeoutStartSec=45

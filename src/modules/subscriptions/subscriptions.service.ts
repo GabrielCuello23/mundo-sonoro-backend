@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import {
   Prisma,
   ProducerPlan,
@@ -11,6 +11,8 @@ import { PrismaService } from '../../database/prisma.service';
 import { RedeemSubscriptionTicketDto } from './dto/redeem-subscription-ticket.dto';
 import { ListSubscriptionTicketsDto } from './dto/list-subscription-tickets.dto';
 import { addCalendarMonths } from './subscription-ticket.utils';
+import { IdentityService } from '../identity/identity.service';
+import { NotificationsService } from '../notifications/notifications.service';
 
 export const PRODUCER_TRIAL_DAYS = 7;
 export const PRODUCER_TRIAL_BEAT_LIMIT = 10;
@@ -44,8 +46,44 @@ export function isProducerSubscriptionActive(
 }
 
 @Injectable()
-export class SubscriptionsService {
-  constructor(private readonly prisma: PrismaService) {}
+export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
+  private inactivityTimer?: ReturnType<typeof setInterval>;
+  constructor(private readonly prisma: PrismaService, private readonly identity: IdentityService, private readonly notifications: NotificationsService) {}
+
+  onModuleInit() {
+    this.inactivityTimer = setInterval(() => void this.processInactivityReminders(), 60 * 60 * 1000);
+    this.inactivityTimer.unref?.();
+    void this.processInactivityReminders();
+  }
+
+  onModuleDestroy() { if (this.inactivityTimer) clearInterval(this.inactivityTimer); }
+
+  async processInactivityReminders(now = new Date()) {
+    const subscriptions = await this.prisma.producerSubscription.findMany({
+      where: { user: { role: UserRole.PRODUCER, isActive: true }, OR: [
+        { status: ProducerSubscriptionStatus.TRIAL },
+        { freeAccessEndsAt: { gt: now } },
+      ] },
+      include: { user: { select: { id: true, email: true, displayName: true } } },
+    });
+    for (const subscription of subscriptions) {
+      const lastBeat = await this.prisma.beat.findFirst({
+        where: { ownerId: subscription.userId, status: 'PUBLISHED', OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }] },
+        orderBy: { updatedAt: 'desc' }, select: { updatedAt: true },
+      });
+      const activityAt = lastBeat?.updatedAt ?? subscription.currentPeriodStartedAt ?? subscription.trialStartedAt;
+      const days = Math.floor((now.getTime() - activityAt.getTime()) / 86_400_000);
+      if (days >= 30) {
+        await this.prisma.producerSubscription.update({ where: { id: subscription.id }, data: { status: ProducerSubscriptionStatus.EXPIRED, freeAccessEndsAt: null, lastInactivityReminderAt: now } });
+        continue;
+      }
+      if (days < 20 || (subscription.lastInactivityReminderAt && now.getTime() - subscription.lastInactivityReminderAt.getTime() < 2 * 86_400_000)) continue;
+      const daysLeft = 30 - days;
+      await this.notifications.create({ userId: subscription.userId, type: 'PRODUCER_INACTIVITY', title: 'Publicá un beat para conservar tu acceso gratis', message: `Hace ${days} días que no publicás. Te quedan ${daysLeft} días para publicar un beat y conservar el beneficio gratuito.` });
+      await this.identity.sendProducerInactivityEmail(subscription.user.email, subscription.user.displayName, daysLeft);
+      await this.prisma.producerSubscription.update({ where: { id: subscription.id }, data: { lastInactivityReminderAt: now } });
+    }
+  }
 
   async listTickets(query: ListSubscriptionTicketsDto = new ListSubscriptionTicketsDto()) {
     const search = query.q?.trim().slice(0, 120);
@@ -198,6 +236,9 @@ export class SubscriptionsService {
     const subscription = await this.ensureForProducer(userId);
     const beatCount = await this.prisma.beat.count({ where: { ownerId: userId } });
     const now = new Date();
+    const latestPublishedBeat = await this.prisma.beat.findFirst({ where: { ownerId: userId, status: 'PUBLISHED', OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }] }, orderBy: { updatedAt: 'desc' }, select: { updatedAt: true } });
+    const inactivityStart = latestPublishedBeat?.updatedAt ?? subscription.currentPeriodStartedAt ?? subscription.trialStartedAt;
+    const inactiveDays = Math.max(0, Math.floor((now.getTime() - inactivityStart.getTime()) / 86_400_000));
     const status = this.effectiveStatus(
       subscription.status,
       subscription.trialEndsAt,
@@ -234,6 +275,8 @@ export class SubscriptionsService {
       isTrial,
       isActive,
       isFree,
+      inactivityWarning: (isFree || isTrial) && inactiveDays >= 20 && inactiveDays < 30,
+      inactivityDaysLeft: Math.max(0, 30 - inactiveDays),
       isPro: planActive && subscriptionPlan === ProducerPlan.PRO,
       canUseProStorefront: planActive && subscriptionPlan === ProducerPlan.PRO,
       canUpload: isActive || (isTrial && beatCount < PRODUCER_TRIAL_BEAT_LIMIT),

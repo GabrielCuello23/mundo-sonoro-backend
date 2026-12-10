@@ -1,0 +1,9 @@
+[Unit]
+Description=Verify Mundo Sonoro API, antivirus, disk and backup freshness
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/node /opt/mundo-sonoro-ops/operations.cjs probe
+TimeoutStartSec=60

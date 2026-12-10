@@ -58,6 +58,9 @@ export default () => ({
     redirectUri:
       process.env.GOOGLE_REDIRECT_URI ?? 'http://localhost:3001/api/v1/auth/google/callback',
   },
+  youtube: {
+    apiKey: process.env.YOUTUBE_API_KEY,
+  },
   ai: {
     openAiApiKey: process.env.OPENAI_API_KEY,
     openAiModel: process.env.OPENAI_MODEL ?? 'gpt-4o-mini',

@@ -11,6 +11,7 @@ import {
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
+import { producerOnboardingProgress } from './producer-onboarding';
 import { AdminListQueryDto, RewardTransactionsQueryDto } from './dto/admin-list-query.dto';
 import {
   CreateAfterSalesCaseDto,
@@ -603,6 +604,7 @@ export class AdminService {
           bio: true,
           emailVerifiedAt: true,
           onboardingSharedAt: true,
+          onboardingCompletedAt: true,
         },
       }),
       this.prisma.mercadoPagoConnection.findUnique({
@@ -621,27 +623,14 @@ export class AdminService {
         },
       }),
     ]);
-    const published = beats.find(
-      (beat) =>
-        beat.status === BeatStatus.PUBLISHED &&
-        (!beat.scheduledAt || beat.scheduledAt <= new Date()) &&
-        beat.licenses.length > 0 &&
-        beat.audioAsset.status === 'READY' &&
-        beat.audioAsset.previewObjectKey,
-    );
-    const first = published ?? beats[0];
-    return {
-      profile: Boolean(
-        user.displayName.trim() && user.username && user.bio?.trim() && user.emailVerifiedAt,
-      ),
-      payments: Boolean(connection),
-      upload: Boolean(first),
-      license: Boolean(first?.licenses.length),
-      publish: Boolean(published && user.username),
-      share: Boolean(user.onboardingSharedAt),
-      beatId: first?.id ?? null,
-      storePath: user.username ? `/${user.username}` : null,
-    };
+    const progress = producerOnboardingProgress(user, Boolean(connection), beats);
+    if (progress.completed && !user.onboardingCompletedAt) {
+      await this.prisma.user.updateMany({
+        where: { id: producerId, onboardingCompletedAt: null },
+        data: { onboardingCompletedAt: new Date() },
+      });
+    }
+    return progress;
   }
 
   async markProducerStoreShared(producerId: string) {

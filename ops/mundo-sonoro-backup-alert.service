@@ -1,0 +1,9 @@
+[Unit]
+Description=Notify failed Mundo Sonoro backup
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/node /opt/mundo-sonoro-ops/operations.cjs backup-failure
+TimeoutStartSec=45

@@ -11,6 +11,7 @@ import { CatalogModule } from '../catalog/catalog.module';
 import { ProducerProspectsController } from './producer-prospects.controller';
 import { ProducerProspectsService } from './producer-prospects.service';
 import { ProducerProspectBeatCheckService } from './producer-prospect-beat-check.service';
+import { YoutubeBeatDiscoveryService } from './youtube-beat-discovery.service';
 
 @Module({
   imports: [ConfigModule, IdentityModule, CatalogModule],
@@ -22,7 +23,12 @@ import { ProducerProspectBeatCheckService } from './producer-prospect-beat-check
     SuperadminController,
     ProducerProspectsController,
   ],
-  providers: [AdminService, ProducerProspectsService, ProducerProspectBeatCheckService],
+  providers: [
+    AdminService,
+    ProducerProspectsService,
+    ProducerProspectBeatCheckService,
+    YoutubeBeatDiscoveryService,
+  ],
   exports: [AdminService],
 })
 export class AdminModule {}

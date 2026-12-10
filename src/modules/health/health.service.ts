@@ -2,6 +2,8 @@ import { Injectable, OnModuleDestroy, ServiceUnavailableException } from '@nestj
 import { ConfigService } from '@nestjs/config';
 import { HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
 import Redis from 'ioredis';
+import { createConnection } from 'node:net';
+import { statfs } from 'node:fs/promises';
 import { PrismaService } from '../../database/prisma.service';
 
 export const FILE_SCAN_HEARTBEAT = 'mundo-sonoro:file-scan:heartbeat';
@@ -37,12 +39,20 @@ export class HealthService implements OnModuleDestroy {
       this.check(async () => {
         if (!(await this.getRedis().get(FILE_SCAN_HEARTBEAT))) throw new Error();
       }),
+      this.check(() => this.checkAntivirus()),
+      this.check(async () => {
+        const disk = await statfs('/');
+        if (disk.bavail * disk.bsize < 512 * 1024 * 1024 || disk.bavail / disk.blocks < 0.05)
+          throw new Error('Low disk space');
+      }),
     ]);
     const dependencies = {
       database: checks[0],
       redis: checks[1],
       storage: checks[2],
       fileScanWorker: checks[3],
+      antivirus: checks[4],
+      disk: checks[5],
     };
     const result = {
       status: checks.every((check) => check === 'ok') ? 'ok' : 'unavailable',
@@ -57,6 +67,34 @@ export class HealthService implements OnModuleDestroy {
   async onModuleDestroy() {
     this.redis?.disconnect();
     this.storage?.destroy();
+  }
+
+  private checkAntivirus(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const socket = createConnection({
+        host: this.config.get<string>('files.clamavHost') ?? 'clamav',
+        port: this.config.get<number>('files.clamavPort') ?? 3310,
+      });
+      let response = '';
+      const fail = (error: Error) => {
+        socket.destroy();
+        reject(error);
+      };
+      socket.setTimeout(3000, () => fail(new Error('Antivirus timeout')));
+      socket.once('error', fail);
+      socket.once('connect', () => socket.write('zPING\0'));
+      socket.on('data', (chunk: Buffer) => {
+        response += chunk.toString();
+        if (response.includes('PONG')) {
+          socket.destroy();
+          resolve();
+        } else if (response.includes('\0') || response.length > 100)
+          fail(new Error('Invalid antivirus response'));
+      });
+      socket.once('end', () => {
+        if (!response.includes('PONG')) fail(new Error('Antivirus disconnected'));
+      });
+    });
   }
 
   private async check(action: () => Promise<void>): Promise<'ok' | 'unavailable'> {

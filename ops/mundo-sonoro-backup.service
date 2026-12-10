@@ -1,0 +1,11 @@
+[Unit]
+Description=Encrypted PostgreSQL and R2 backups for Mundo Sonoro
+Requires=docker.service
+After=docker.service network-online.target
+OnFailure=mundo-sonoro-backup-alert.service
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/node /opt/mundo-sonoro-ops/operations.cjs backup
+TimeoutStartSec=15min
