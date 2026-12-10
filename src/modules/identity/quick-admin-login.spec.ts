@@ -28,7 +28,7 @@ describe('quick administrator login', () => {
       update: jest.fn(),
       deleteMany: jest.fn(),
     },
-    authSession: { create: jest.fn() },
+    authSession: { create: jest.fn(), findUnique: jest.fn() },
   };
   const config = {
     get: jest.fn((key: string) => (key === 'auth.quickAdminPinHash' ? pinHash : undefined)),
@@ -51,6 +51,25 @@ describe('quick administrator login', () => {
     expect(result.user.role).toBe(UserRole.ADMIN);
     expect(prisma.user.findUnique).toHaveBeenCalledWith({ where: { email: user.email } });
     expect(prisma.authSession.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts the quick-admin session for authenticated requests', async () => {
+    const service = new IdentityService(prisma as never, config as never, {} as never);
+    const result = await service.quickAdminLogin({ email: user.email, pin });
+    prisma.authSession.findUnique.mockImplementation(
+      async ({ where }: { where: { id: string } }) => ({
+        id: where.id,
+        userId: user.id,
+        revokedAt: null,
+        expiresAt: new Date(Date.now() + 60_000),
+        user,
+      }),
+    );
+
+    await expect(service.userFromToken(result.token)).resolves.toMatchObject({
+      id: user.id,
+      role: UserRole.ADMIN,
+    });
   });
 
   it.each([UserRole.BUYER, UserRole.PRODUCER])(

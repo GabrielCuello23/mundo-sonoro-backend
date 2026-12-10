@@ -751,7 +751,11 @@ export class IdentityService {
         throw new Error('Revoked session');
       const user = session.user;
       if (!user || !user.isActive) throw new Error('Inactive user');
-      if (this.isAdminRole(user.role) && payload.reason !== 'admin-mfa')
+      if (
+        this.isAdminRole(user.role) &&
+        payload.reason !== 'admin-mfa' &&
+        payload.reason !== 'admin-quick'
+      )
         throw new Error('Second factor required');
       return this.sessionUser(user);
     } catch {
@@ -1046,7 +1050,11 @@ export class IdentityService {
     }
   }
 
-  async sendProducerInactivityEmail(email: string, recipientName: string, daysLeft: number): Promise<void> {
+  async sendProducerInactivityEmail(
+    email: string,
+    recipientName: string,
+    daysLeft: number,
+  ): Promise<void> {
     const apiKey = this.config.get<string>('email.resendApiKey');
     if (!apiKey) return;
     const safeName = this.escapeHtml(recipientName);
@@ -1056,14 +1064,20 @@ export class IdentityService {
         method: 'POST',
         headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          from: this.config.getOrThrow<string>('email.from'), to: [email],
-          subject: 'Publicá un beat para conservar tu acceso gratuito', text: message,
+          from: this.config.getOrThrow<string>('email.from'),
+          to: [email],
+          subject: 'Publicá un beat para conservar tu acceso gratuito',
+          text: message,
           html: `<div style="font-family:Arial,sans-serif;color:#171b11"><p>Hola ${safeName},</p><p>Han pasado 20 días desde tu último beat publicado. Publicá un beat dentro de ${daysLeft} días para conservar tu acceso gratuito.</p><p>Si no publicás antes del día 30, tu acceso gratuito finalizará y necesitarás activar un plan.</p></div>`,
         }),
       });
-      if (!response.ok) this.logger.warn(`Resend rechazó recordatorio de inactividad: ${response.status}`);
+      if (!response.ok)
+        this.logger.warn(`Resend rechazó recordatorio de inactividad: ${response.status}`);
     } catch (error) {
-      this.logger.error('No se pudo enviar el recordatorio de inactividad.', error instanceof Error ? error.stack : undefined);
+      this.logger.error(
+        'No se pudo enviar el recordatorio de inactividad.',
+        error instanceof Error ? error.stack : undefined,
+      );
     }
   }
 
