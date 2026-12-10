@@ -37,6 +37,7 @@ export default () => ({
     loginMaxAttempts: Number(process.env.AUTH_LOGIN_MAX_ATTEMPTS ?? 5),
     loginWindowSeconds: Number(process.env.AUTH_LOGIN_WINDOW_SECONDS ?? 900),
     codeMaxAttempts: Number(process.env.AUTH_CODE_MAX_ATTEMPTS ?? 5),
+    quickAdminPinHash: process.env.AUTH_QUICK_ADMIN_PIN_HASH,
     successRedirect: process.env.AUTH_SUCCESS_REDIRECT ?? 'http://localhost:5173/',
   },
   email: {

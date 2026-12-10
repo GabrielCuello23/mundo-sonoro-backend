@@ -30,6 +30,7 @@ import { RegisterDto } from './dto/register.dto';
 import { EmailVerificationDto } from './dto/email-verification.dto';
 import { AdminMfaDto } from './dto/admin-mfa.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
+import { QuickAdminLoginDto } from './dto/quick-admin-login.dto';
 import { createLoginCodeEmail } from './email-templates/login-code-email';
 import { createEmailVerificationEmail } from './email-templates/email-verification-email';
 import { createFreeAccessGrantedEmail } from './email-templates/free-access-granted-email';
@@ -285,6 +286,24 @@ export class IdentityService {
     if (!user?.isActive || !this.isAdminRole(user.role))
       throw new UnauthorizedException('Sesión inválida');
     return this.withSession(user, 'admin-mfa', context);
+  }
+
+  async quickAdminLogin(dto: QuickAdminLoginDto, context?: SessionContext): Promise<AuthResult> {
+    const pinHash = this.config.get<string>('auth.quickAdminPinHash');
+    if (!pinHash || !/^[a-f0-9]{64}$/.test(pinHash)) {
+      throw new ServiceUnavailableException('El acceso rápido no está disponible');
+    }
+    const email = this.normalizeEmail(dto.email);
+    const keys = this.rateLimitKeys('admin-quick', email, context?.ipAddress);
+    await this.assertRateLimit(keys, this.config.get<number>('auth.loginMaxAttempts') ?? 5);
+    const user = await this.prisma.user.findUnique({ where: { email } });
+    const validPin = this.constantTimeEquals(pinHash, this.digest(dto.pin));
+    if (!validPin || !user?.isActive || !this.isAdminRole(user.role)) {
+      await this.recordRateLimitFailure(keys);
+      throw new UnauthorizedException('Email o PIN inválidos');
+    }
+    await this.clearRateLimit(keys);
+    return this.withSession(user, 'admin-quick', context);
   }
 
   private isAdminRole(role: UserRole) {

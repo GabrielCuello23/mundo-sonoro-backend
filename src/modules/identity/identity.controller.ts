@@ -12,6 +12,7 @@ import { RegisterDto } from './dto/register.dto';
 import { IdentityService, type SessionContext } from './identity.service';
 import { AdminMfaDto } from './dto/admin-mfa.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
+import { QuickAdminLoginDto } from './dto/quick-admin-login.dto';
 
 @ApiTags('identity')
 @Controller('auth')
@@ -56,6 +57,19 @@ export class IdentityController {
     @Res({ passthrough: true }) response: Response,
   ) {
     const result = await this.identity.verifyAdminMfa(dto, this.sessionContext(request));
+    this.setSessionCookie(response, result.token);
+    return { user: result.user };
+  }
+
+  @Public({ session: false })
+  @Post('login/admin-quick')
+  @HttpCode(HttpStatus.OK)
+  async quickAdminLogin(
+    @Body() dto: QuickAdminLoginDto,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const result = await this.identity.quickAdminLogin(dto, this.sessionContext(request));
     this.setSessionCookie(response, result.token);
     return { user: result.user };
   }
