@@ -1016,6 +1016,7 @@ export class AssistantService {
     if (!apiKey) return { content: this.t(language, 'fallback') };
     try {
       const response = await fetch('https://api.openai.com/v1/chat/completions', {
+        signal: AbortSignal.timeout(15_000),
         method: 'POST',
         headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({

@@ -603,6 +603,7 @@ model FileAsset {
   coverBeat                  Beat?                   @relation("BeatCover")
   beatFiles                  BeatFile[]
   orderItemFiles             OrderItemFile[]
+  digitalPurchaseFiles       DigitalPurchaseFile[]
   digitalProductCovers       DigitalProduct[]        @relation("DigitalProductCover")
   digitalProductPreviews     DigitalProduct[]        @relation("DigitalProductPreview")
   digitalProductPreviewItems DigitalProductPreview[]
@@ -633,6 +634,8 @@ model Beat {
   freeDownloadEnabled Boolean              @default(false)
   freeDownloadMode    FreeDownloadMode     @default(PERSONAL)
   exclusiveSoldAt     DateTime?
+  exclusiveReservedOrderId String? @db.Uuid
+  exclusiveReservation Order? @relation("ExclusiveReservation", fields: [exclusiveReservedOrderId], references: [id], onDelete: Restrict)
   scheduledAt         DateTime?
   createdAt           DateTime             @default(now())
   updatedAt           DateTime             @updatedAt
@@ -656,6 +659,7 @@ model Beat {
   @@index([status, createdAt(sort: Desc), id(sort: Desc)])
   @@index([ownerId, createdAt(sort: Desc), id(sort: Desc)])
   @@index([status, minimumPriceCents, id])
+  @@index([exclusiveReservedOrderId])
   @@map("beats")
 }
 
@@ -791,6 +795,7 @@ model DigitalProductPurchase {
   publishingShareBps      Int                      @default(0)
   status                  DigitalPurchaseStatus    @default(PENDING)
   providerPaymentId       String?                  @unique @db.VarChar(120)
+  externalReference       String?                  @unique @db.VarChar(120)
   idempotencyKey          String?                  @unique @db.VarChar(128)
   accessTokenHash         String?                  @unique @db.VarChar(64)
   accessTokenExpiresAt    DateTime?
@@ -802,10 +807,33 @@ model DigitalProductPurchase {
   license                 DigitalProductLicense?   @relation(fields: [licenseId], references: [id], onDelete: SetNull)
   buyer                   User?                    @relation("BuyerDigitalPurchases", fields: [buyerId], references: [id], onDelete: SetNull)
   contract                DigitalPurchaseContract?
+  deliveryFiles           DigitalPurchaseFile[]
 
   @@index([productId, status, createdAt])
   @@index([buyerId, createdAt])
   @@map("digital_product_purchases")
+}
+
+model DigitalPurchaseFile {
+  id           String @id @default(uuid()) @db.Uuid
+  purchaseId   String @db.Uuid
+  assetId      String @db.Uuid
+  label        String?
+  originalName String @db.VarChar(255)
+  purchase DigitalProductPurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  asset FileAsset @relation(fields: [assetId], references: [id], onDelete: Restrict)
+
+  @@unique([purchaseId, assetId])
+  @@index([assetId])
+  @@map("digital_purchase_files")
+}
+
+model StorageDeletionJob {
+  objectKey String @id @db.VarChar(512)
+  availableAt DateTime @default(now())
+  createdAt DateTime @default(now())
+  @@index([availableAt])
+  @@map("storage_deletion_jobs")
 }
 
 model DigitalPurchaseContract {
@@ -872,6 +900,7 @@ model ServiceOrder {
   contractVersionSnapshot String             @default("1.0") @db.VarChar(24)
   revisionCount           Int                @default(0)
   providerPaymentId       String?            @unique @db.VarChar(120)
+  externalReference       String?            @unique @db.VarChar(120)
   idempotencyKey          String?            @unique @db.VarChar(128)
   paymentStatus           PaymentStatus      @default(PENDING)
   status                  ServiceOrderStatus @default(REQUESTED)
@@ -1275,6 +1304,7 @@ model Order {
   referralProducer     User?               @relation("ReferralProducer", fields: [referralProducerId], references: [id], onDelete: SetNull)
   offer                Offer?              @relation(fields: [offerId], references: [id], onDelete: SetNull)
   rewardTransactions   RewardTransaction[]
+  exclusiveReservations Beat[] @relation("ExclusiveReservation")
 
   @@index([buyerId, createdAt])
   @@index([buyerEmail, createdAt])
@@ -1311,6 +1341,7 @@ model AfterSalesCase {
 
 model Offer {
   id              String         @id @default(uuid()) @db.Uuid
+  revision        Int            @default(0)
   buyerId         String         @db.Uuid
   producerId      String         @db.Uuid
   beatId          String         @db.Uuid

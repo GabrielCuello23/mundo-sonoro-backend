@@ -1,3 +1,9 @@
+import {
+  lockCheckoutBeats,
+  reserveExclusiveBeats,
+  canApplyPaymentStatus,
+  isDefinitiveProviderFailure,
+} from './checkout-integrity';
 import { Optional } from '@nestjs/common';
 import { ReceiptQueueService } from './receipt-queue.service';
 import {
@@ -55,7 +61,10 @@ import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { RewardsService } from '../rewards/rewards.service';
 
 type MercadoPagoWebhook = { type?: string; data?: { id?: string | number } };
-type MercadoPagoPaymentResponse = Awaited<ReturnType<MercadoPagoPayment['get']>>;
+type MercadoPagoPaymentResponse = Omit<
+  Awaited<ReturnType<MercadoPagoPayment['get']>>,
+  'api_response'
+>;
 type MercadoPagoOAuthResponse = {
   access_token?: string;
   refresh_token?: string;
@@ -276,6 +285,8 @@ export class PaymentsService {
           order: null,
           beat: {
             status: BeatStatus.PUBLISHED,
+            exclusiveSoldAt: null,
+            exclusiveReservedOrderId: null,
             owner: { isActive: true, role: UserRole.PRODUCER },
           },
           license: { enabled: true },
@@ -351,6 +362,9 @@ export class PaymentsService {
         where: {
           id: { in: bundle.items.map((item) => item.beatId) },
           status: BeatStatus.PUBLISHED,
+          exclusiveSoldAt: null,
+          exclusiveReservedOrderId: null,
+          owner: { isActive: true, role: UserRole.PRODUCER },
           OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }],
         },
         include: {
@@ -385,6 +399,9 @@ export class PaymentsService {
         where: {
           id: { in: cartItems.map((item) => item.beatId) },
           status: BeatStatus.PUBLISHED,
+          exclusiveSoldAt: null,
+          exclusiveReservedOrderId: null,
+          owner: { isActive: true, role: UserRole.PRODUCER },
           OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }],
         },
         include: {
@@ -420,6 +437,9 @@ export class PaymentsService {
         where: {
           id: dto.beatId,
           status: BeatStatus.PUBLISHED,
+          exclusiveSoldAt: null,
+          exclusiveReservedOrderId: null,
+          owner: { isActive: true, role: UserRole.PRODUCER },
           OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }],
           licenses: { some: { id: dto.licenseId, enabled: true } },
         },
@@ -489,6 +509,7 @@ export class PaymentsService {
       }),
     );
     const order = await this.prisma.$transaction(async (transaction) => {
+      await lockCheckoutBeats(transaction, lines);
       if (promotion.couponId && promotion.maxRedemptions !== null) {
         const reservation = await transaction.coupon.updateMany({
           where: {
@@ -507,7 +528,7 @@ export class PaymentsService {
           throw new BadRequestException('El cupón alcanzó su límite de usos.');
       }
 
-      return transaction.order.create({
+      const created = await transaction.order.create({
         data: {
           id: orderId,
           buyerId: buyerId ?? undefined,
@@ -595,8 +616,15 @@ export class PaymentsService {
         },
         include: { payments: true },
       });
+      await reserveExclusiveBeats(
+        transaction,
+        created.id,
+        lines.filter((line) => line.exclusive).map((line) => line.beatId),
+      );
+      return created;
     });
     const localPayment = order.payments[0];
+    let providerResponded = false;
 
     try {
       const response = await paymentClient.create({
@@ -625,30 +653,8 @@ export class PaymentsService {
         requestOptions: { idempotencyKey: normalizedIdempotencyKey ?? externalReference },
       });
 
-      const paymentStatus = this.mapPaymentStatus(response.status);
-      const orderStatus = this.mapOrderStatus(paymentStatus);
-      await this.prisma.$transaction(async (transaction) => {
-        await transaction.payment.update({
-          where: { id: localPayment.id },
-          data: {
-            providerPaymentId: response.id?.toString(),
-            status: paymentStatus,
-            statusDetail: response.status_detail ?? null,
-            raw: this.jsonValue(response),
-          },
-        });
-        await transaction.order.update({
-          where: { id: order.id },
-          data: { status: orderStatus },
-        });
-        await this.settleCouponRedemption(transaction, order.id, paymentStatus);
-      });
-      if (paymentStatus === PaymentStatus.APPROVED) {
-        await this.activateContracts(order.id);
-        await this.lockExclusivePurchases(order.id);
-        await this.rewards.awardReferralForPaidOrder(order.id);
-        await this.receipts?.enqueue('order', order.id);
-      }
+      providerResponded = true;
+      await this.applyOrderPayment(order.id, localPayment.id, response);
       return {
         orderId: order.id,
         paymentId: response.id?.toString() ?? null,
@@ -660,19 +666,34 @@ export class PaymentsService {
         ...(purchaseAccessToken ? { purchaseAccessToken } : {}),
       };
     } catch (error) {
-      await this.prisma.$transaction(async (transaction) => {
-        await transaction.payment.update({
-          where: { id: localPayment.id },
-          data: { status: PaymentStatus.REJECTED, statusDetail: 'provider_error' },
+      // A transport timeout or a post-payment failure is not a declined charge.
+      if (!providerResponded && isDefinitiveProviderFailure(error)) {
+        await this.prisma.$transaction(async (transaction) => {
+          await transaction.payment.update({
+            where: { id: localPayment.id },
+            data: { status: PaymentStatus.REJECTED, statusDetail: 'provider_rejected_request' },
+          });
+          await transaction.order.update({
+            where: { id: order.id },
+            data: { status: OrderStatus.REJECTED },
+          });
+          await transaction.beat.updateMany({
+            where: { exclusiveReservedOrderId: order.id, exclusiveSoldAt: null },
+            data: { exclusiveReservedOrderId: null },
+          });
+          await this.settleCouponRedemption(transaction, order.id, PaymentStatus.REJECTED);
         });
-        await transaction.order.update({
-          where: { id: order.id },
-          data: { status: OrderStatus.REJECTED },
-        });
-        await this.settleCouponRedemption(transaction, order.id, PaymentStatus.REJECTED);
+        throw new BadRequestException('Mercado Pago no pudo procesar el pago.');
+      }
+      this.logger.error(
+        `Payment ${localPayment.id} requires reconciliation`,
+        error instanceof Error ? error.stack : undefined,
+      );
+      throw new ServiceUnavailableException({
+        code: 'PAYMENT_VERIFICATION_PENDING',
+        message:
+          'Estamos verificando el pago. No vuelvas a pagar; consultá el estado de tu compra.',
       });
-      if (error instanceof BadRequestException) throw error;
-      throw new BadRequestException('Mercado Pago no pudo procesar el pago.');
     }
   }
 
@@ -692,7 +713,12 @@ export class PaymentsService {
           digitalProductPurchaseId: existing.id,
           digitalProductLicenseId: existing.licenseId,
           paymentId: existing.providerPaymentId,
-          status: existing.status === DigitalPurchaseStatus.PAID ? 'approved' : 'pending',
+          status:
+            existing.status === DigitalPurchaseStatus.PAID
+              ? 'approved'
+              : existing.status === DigitalPurchaseStatus.CANCELLED
+                ? 'rejected'
+                : existing.status.toLowerCase(),
           totalCents: existing.priceCents,
         };
       }
@@ -705,17 +731,26 @@ export class PaymentsService {
         OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
         owner: { isActive: true, role: UserRole.PRODUCER },
       },
-      include: { owner: { select: { id: true } } },
+      include: {
+        owner: { select: { id: true } },
+        files: {
+          where: { role: 'DOWNLOAD', asset: { status: 'READY' } },
+          include: { asset: true },
+        },
+      },
     });
-    if (!product) throw new BadRequestException('El sound kit no está disponible.');
+    if (!product || !product.files.length)
+      throw new BadRequestException('El sound kit no está disponible.');
     const license =
       (await this.prisma.digitalProductLicense.findFirst({
         where: { productId: product.id, id: dto.digitalProductLicenseId, enabled: true },
       })) ??
-      (await this.prisma.digitalProductLicense.findFirst({
-        where: { productId: product.id, enabled: true },
-        orderBy: { sortOrder: 'asc' },
-      }));
+      (!dto.digitalProductLicenseId
+        ? await this.prisma.digitalProductLicense.findFirst({
+            where: { productId: product.id, enabled: true },
+            orderBy: { sortOrder: 'asc' },
+          })
+        : null);
     if (!license) throw new BadRequestException('El sound kit no tiene una licencia disponible.');
     const collaborators = await this.prisma.digitalProductCollaborator.findMany({
       where: { productId: product.id },
@@ -724,8 +759,25 @@ export class PaymentsService {
     const sellerAccessToken = await this.mercadoPagoAccessToken(product.owner.id);
     const externalReference = `digital_${randomUUID()}`;
     const purchaseAccessToken = buyerId ? null : randomBytes(32).toString('base64url');
+    const purchaseId = randomUUID();
+    const contractContent = this.digitalProductContract(
+      product,
+      license,
+      collaborators,
+      dto.buyerEmail.trim().toLowerCase(),
+      purchaseId,
+    );
     const purchase = await this.prisma.digitalProductPurchase.create({
       data: {
+        id: purchaseId,
+        externalReference,
+        deliveryFiles: {
+          create: product.files.map((file) => ({
+            assetId: file.assetId,
+            label: file.label,
+            originalName: file.asset.originalName,
+          })),
+        },
         productId: product.id,
         buyerId: buyerId ?? undefined,
         buyerEmail: dto.buyerEmail.trim().toLowerCase(),
@@ -751,29 +803,11 @@ export class PaymentsService {
             version: license.version,
             licenseVersion: license.version,
             contractVersion: license.contractVersion,
-            content: this.digitalProductContract(
-              product,
-              license,
-              collaborators,
-              dto.buyerEmail.trim().toLowerCase(),
-            ),
-            contentHash: '',
+            content: contractContent,
+            contentHash: createHash('sha256').update(contractContent).digest('hex'),
+            acceptedAt: new Date(),
           },
         },
-      },
-    });
-    const contractContent = this.digitalProductContract(
-      product,
-      license,
-      collaborators,
-      dto.buyerEmail.trim().toLowerCase(),
-      purchase.id,
-    );
-    await this.prisma.digitalPurchaseContract.update({
-      where: { purchaseId: purchase.id },
-      data: {
-        content: contractContent,
-        contentHash: createHash('sha256').update(contractContent).digest('hex'),
       },
     });
     const feePercent = Math.max(
@@ -781,6 +815,7 @@ export class PaymentsService {
       Math.min(100, this.config.get<number>('mercadopago.marketplaceFeePercent') ?? 1),
     );
     const marketplaceFeeCents = Math.round((license.priceCents * feePercent) / 100);
+    let providerResponded = false;
     try {
       const response = await this.mercadoPagoPayment(sellerAccessToken).create({
         body: {
@@ -804,22 +839,8 @@ export class PaymentsService {
         },
         requestOptions: { idempotencyKey: idempotencyKey ?? externalReference },
       });
-      const paymentStatus = this.mapPaymentStatus(response.status);
-      const purchaseStatus =
-        paymentStatus === PaymentStatus.APPROVED
-          ? DigitalPurchaseStatus.PAID
-          : DigitalPurchaseStatus.PENDING;
-      await this.prisma.digitalProductPurchase.update({
-        where: { id: purchase.id },
-        data: { providerPaymentId: response.id?.toString(), status: purchaseStatus },
-      });
-      if (purchaseStatus === DigitalPurchaseStatus.PAID)
-        await this.prisma.digitalPurchaseContract.update({
-          where: { purchaseId: purchase.id },
-          data: { status: PurchaseContractStatus.ACTIVE, acceptedAt: new Date() },
-        });
-      if (purchaseStatus === DigitalPurchaseStatus.PAID)
-        await this.receipts?.enqueue('digital', purchase.id);
+      providerResponded = true;
+      await this.applyDigitalPayment(purchase.id, response);
       return {
         digitalProductPurchaseId: purchase.id,
         digitalProductLicenseId: license.id,
@@ -830,12 +851,28 @@ export class PaymentsService {
         ...(purchaseAccessToken ? { purchaseAccessToken } : {}),
       };
     } catch (error) {
-      await this.prisma.digitalProductPurchase.update({
-        where: { id: purchase.id },
-        data: { status: DigitalPurchaseStatus.CANCELLED },
+      if (!providerResponded && isDefinitiveProviderFailure(error)) {
+        await this.prisma.$transaction([
+          this.prisma.digitalProductPurchase.update({
+            where: { id: purchase.id },
+            data: { status: DigitalPurchaseStatus.CANCELLED },
+          }),
+          this.prisma.digitalPurchaseContract.updateMany({
+            where: { purchaseId: purchase.id },
+            data: { status: PurchaseContractStatus.VOID },
+          }),
+        ]);
+        throw new BadRequestException('Mercado Pago no pudo procesar la compra del sound kit.');
+      }
+      this.logger.error(
+        `Digital payment ${purchase.id} requires reconciliation`,
+        error instanceof Error ? error.stack : undefined,
+      );
+      throw new ServiceUnavailableException({
+        code: 'PAYMENT_VERIFICATION_PENDING',
+        message:
+          'Estamos verificando el pago. No vuelvas a pagar; consultá el estado de tu compra.',
       });
-      if (error instanceof BadRequestException) throw error;
-      throw new BadRequestException('Mercado Pago no pudo procesar la compra del sound kit.');
     }
   }
 
@@ -893,17 +930,39 @@ export class PaymentsService {
       };
     }
     const sellerAccessToken = await this.mercadoPagoAccessToken(order.producerId);
-    if (idempotencyKey)
-      await this.prisma.serviceOrder.update({
-        where: { id: order.id },
-        data: { idempotencyKey },
-      });
+    if (
+      order.externalReference &&
+      ![PaymentStatus.CANCELLED, PaymentStatus.REJECTED].includes(order.paymentStatus as never)
+    )
+      return {
+        serviceOrderId: order.id,
+        paymentId: order.providerPaymentId,
+        status: order.paymentStatus.toLowerCase(),
+        totalCents: order.agreedPriceCents,
+      };
     const externalReference = `service_${randomUUID()}`;
+    const claimed = await this.prisma.serviceOrder.updateMany({
+      where: {
+        id: order.id,
+        externalReference: order.externalReference,
+        providerPaymentId: order.providerPaymentId,
+        paymentStatus: order.paymentStatus,
+      },
+      data: {
+        externalReference,
+        idempotencyKey,
+        providerPaymentId: null,
+        paymentStatus: PaymentStatus.PENDING,
+      },
+    });
+    if (claimed.count !== 1)
+      throw new ServiceUnavailableException('Ya hay un pago en curso para este pedido.');
     const feePercent = Math.max(
       0,
       Math.min(100, this.config.get<number>('mercadopago.marketplaceFeePercent') ?? 1),
     );
     const marketplaceFeeCents = Math.round((order.agreedPriceCents * feePercent) / 100);
+    let providerResponded = false;
     try {
       const response = await this.mercadoPagoPayment(sellerAccessToken).create({
         body: {
@@ -923,16 +982,8 @@ export class PaymentsService {
         },
         requestOptions: { idempotencyKey: idempotencyKey ?? externalReference },
       });
-      const paymentStatus = this.mapPaymentStatus(response.status);
-      await this.prisma.serviceOrder.update({
-        where: { id: order.id },
-        data: {
-          providerPaymentId: response.id?.toString(),
-          paymentStatus,
-          status:
-            paymentStatus === PaymentStatus.APPROVED ? ServiceOrderStatus.ACCEPTED : order.status,
-        },
-      });
+      providerResponded = true;
+      await this.applyServicePayment(order.id, response);
       return {
         serviceOrderId: order.id,
         paymentId: response.id?.toString() ?? null,
@@ -941,12 +992,22 @@ export class PaymentsService {
         totalCents: order.agreedPriceCents,
       };
     } catch (error) {
-      await this.prisma.serviceOrder.update({
-        where: { id: order.id },
-        data: { paymentStatus: PaymentStatus.CANCELLED },
+      if (!providerResponded && isDefinitiveProviderFailure(error)) {
+        await this.prisma.serviceOrder.update({
+          where: { id: order.id },
+          data: { paymentStatus: PaymentStatus.REJECTED },
+        });
+        throw new BadRequestException('Mercado Pago no pudo procesar el pago del servicio.');
+      }
+      this.logger.error(
+        `Service payment ${order.id} requires reconciliation`,
+        error instanceof Error ? error.stack : undefined,
+      );
+      throw new ServiceUnavailableException({
+        code: 'PAYMENT_VERIFICATION_PENDING',
+        message:
+          'Estamos verificando el pago. No vuelvas a pagar; consultá el estado de tu compra.',
       });
-      if (error instanceof BadRequestException) throw error;
-      throw new BadRequestException('Mercado Pago no pudo procesar el pago del servicio.');
     }
   }
 
@@ -1014,6 +1075,9 @@ export class PaymentsService {
         where: {
           id: { in: cartItems.map((item) => item.beatId) },
           status: BeatStatus.PUBLISHED,
+          exclusiveSoldAt: null,
+          exclusiveReservedOrderId: null,
+          owner: { isActive: true, role: UserRole.PRODUCER },
           OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
         },
         include: { owner: { select: { id: true } }, licenses: { where: { enabled: true } } },
@@ -1373,34 +1437,7 @@ export class PaymentsService {
     if (digitalPurchase) {
       const sellerAccessToken = await this.mercadoPagoAccessToken(digitalPurchase.product.ownerId);
       const response = await this.mercadoPagoPayment(sellerAccessToken).get({ id: String(rawId) });
-      const paymentStatus = this.mapPaymentStatus(response.status);
-      const purchaseStatus =
-        paymentStatus === PaymentStatus.APPROVED
-          ? DigitalPurchaseStatus.PAID
-          : paymentStatus === PaymentStatus.REFUNDED || paymentStatus === PaymentStatus.CHARGED_BACK
-            ? DigitalPurchaseStatus.REFUNDED
-            : paymentStatus === PaymentStatus.REJECTED || paymentStatus === PaymentStatus.CANCELLED
-              ? DigitalPurchaseStatus.CANCELLED
-              : DigitalPurchaseStatus.PENDING;
-      await this.prisma.digitalProductPurchase.update({
-        where: { id: digitalPurchase.id },
-        data: { status: purchaseStatus },
-      });
-      if (purchaseStatus === DigitalPurchaseStatus.PAID)
-        await this.prisma.digitalPurchaseContract.updateMany({
-          where: { purchaseId: digitalPurchase.id },
-          data: { status: PurchaseContractStatus.ACTIVE, acceptedAt: new Date() },
-        });
-      if (purchaseStatus === DigitalPurchaseStatus.PAID)
-        await this.receipts?.enqueue('digital', digitalPurchase.id);
-      if (
-        purchaseStatus === DigitalPurchaseStatus.REFUNDED ||
-        purchaseStatus === DigitalPurchaseStatus.CANCELLED
-      )
-        await this.prisma.digitalPurchaseContract.updateMany({
-          where: { purchaseId: digitalPurchase.id },
-          data: { status: PurchaseContractStatus.VOID },
-        });
+      await this.applyDigitalPayment(digitalPurchase.id, response);
       return { received: true };
     }
 
@@ -1410,20 +1447,7 @@ export class PaymentsService {
     if (serviceOrder) {
       const sellerAccessToken = await this.mercadoPagoAccessToken(serviceOrder.producerId);
       const response = await this.mercadoPagoPayment(sellerAccessToken).get({ id: String(rawId) });
-      const paymentStatus = this.mapPaymentStatus(response.status);
-      await this.prisma.serviceOrder.update({
-        where: { id: serviceOrder.id },
-        data: {
-          paymentStatus,
-          status:
-            paymentStatus === PaymentStatus.APPROVED
-              ? ServiceOrderStatus.ACCEPTED
-              : paymentStatus === PaymentStatus.REJECTED ||
-                  paymentStatus === PaymentStatus.CANCELLED
-                ? ServiceOrderStatus.CANCELLED
-                : serviceOrder.status,
-        },
-      });
+      await this.applyServicePayment(serviceOrder.id, response);
       return { received: true };
     }
 
@@ -1474,47 +1498,225 @@ export class PaymentsService {
       localPayment.order.items[0]?.producerId,
     );
     const response = await this.mercadoPagoPayment(sellerAccessToken).get({ id: String(rawId) });
-    const order = await this.prisma.order.findUnique({ where: { id: localPayment.orderId } });
-    if (!order) return { received: true };
+    await this.applyOrderPayment(localPayment.orderId, localPayment.id, response);
+    return { received: true };
+  }
 
-    if (
-      Math.round(Number(response.transaction_amount) * 100) !== order.totalCents ||
-      response.currency_id !== order.currency ||
-      response.external_reference !== order.externalReference
-    ) {
-      throw new BadRequestException('El pago del proveedor no coincide con la orden.');
-    }
-    const paymentStatus = this.mapPaymentStatus(response.status);
-    const wasAlreadyPaid = order.status === OrderStatus.PAID;
-    await this.prisma.$transaction(async (transaction) => {
-      await transaction.payment.update({
-        where: { id: localPayment.id },
+  private async applyOrderPayment(
+    orderId: string,
+    paymentId: string,
+    response: MercadoPagoPaymentResponse,
+  ) {
+    const next = this.mapPaymentStatus(response.status);
+    const applied = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId}::uuid FOR UPDATE`;
+      const order = await tx.order.findUniqueOrThrow({ where: { id: orderId } });
+      const payment = await tx.payment.findUniqueOrThrow({ where: { id: paymentId } });
+      if (
+        Math.round(Number(response.transaction_amount) * 100) !== order.totalCents ||
+        response.currency_id !== order.currency ||
+        response.external_reference !== order.externalReference
+      )
+        throw new BadRequestException('El pago del proveedor no coincide con la orden.');
+      if (!canApplyPaymentStatus(payment.status, next)) return false;
+      await tx.payment.update({
+        where: { id: paymentId },
         data: {
-          status: paymentStatus,
+          providerPaymentId: response.id?.toString(),
+          status: next,
           statusDetail: response.status_detail ?? null,
           raw: this.jsonValue(response),
         },
       });
-      await transaction.order.update({
-        where: { id: order.id },
-        data: { status: this.mapOrderStatus(paymentStatus) },
+      if (next === PaymentStatus.APPROVED) {
+        await this.lockExclusivePurchases(orderId, tx);
+        await tx.purchaseContract.updateMany({
+          where: { orderItem: { orderId } },
+          data: { status: PurchaseContractStatus.ACTIVE },
+        });
+      }
+      if ([PaymentStatus.REFUNDED, PaymentStatus.CHARGED_BACK].includes(next as never))
+        await tx.purchaseContract.updateMany({
+          where: { orderItem: { orderId } },
+          data: { status: PurchaseContractStatus.VOID },
+        });
+      if ([PaymentStatus.REJECTED, PaymentStatus.CANCELLED].includes(next as never))
+        await tx.beat.updateMany({
+          where: { exclusiveReservedOrderId: orderId, exclusiveSoldAt: null },
+          data: { exclusiveReservedOrderId: null },
+        });
+      await tx.order.update({
+        where: { id: orderId },
+        data: { status: this.mapOrderStatus(next) },
       });
-      await this.settleCouponRedemption(transaction, order.id, paymentStatus);
+      await this.settleCouponRedemption(tx, orderId, next);
+      return true;
     });
-    if (paymentStatus === PaymentStatus.APPROVED) {
-      await this.activateContracts(order.id);
-      await this.lockExclusivePurchases(order.id);
-      if (!wasAlreadyPaid) await this.rewards.awardReferralForPaidOrder(order.id);
-      await this.receipts?.enqueue('order', order.id);
+    if (!applied) return;
+    // These operations are retryable and must never change the financial result.
+    try {
+      if (next === PaymentStatus.APPROVED) {
+        await this.rewards.awardReferralForPaidOrder(orderId);
+        await this.receipts?.enqueue('order', orderId);
+      } else if ([PaymentStatus.REFUNDED, PaymentStatus.CHARGED_BACK].includes(next as never)) {
+        await this.rewards.reverseReferralForRefundedOrder(orderId);
+      }
+    } catch (error) {
+      this.logger.error(
+        `Post-payment work pending for ${orderId}`,
+        error instanceof Error ? error.stack : undefined,
+      );
     }
-    if (paymentStatus === PaymentStatus.REFUNDED || paymentStatus === PaymentStatus.CHARGED_BACK) {
-      await this.prisma.purchaseContract.updateMany({
-        where: { orderItem: { orderId: order.id } },
-        data: { status: PurchaseContractStatus.VOID },
+  }
+
+  private async applyDigitalPayment(id: string, response: MercadoPagoPaymentResponse) {
+    const next = this.mapPaymentStatus(response.status);
+    const applied = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM digital_product_purchases WHERE id = ${id}::uuid FOR UPDATE`;
+      const purchase = await tx.digitalProductPurchase.findUniqueOrThrow({ where: { id } });
+      if (
+        Math.round(Number(response.transaction_amount) * 100) !== purchase.priceCents ||
+        response.currency_id !== purchase.currency ||
+        (purchase.externalReference && response.external_reference !== purchase.externalReference)
+      )
+        throw new BadRequestException('El pago del proveedor no coincide con la compra.');
+      const current =
+        purchase.status === 'PAID'
+          ? PaymentStatus.APPROVED
+          : purchase.status === 'REFUNDED'
+            ? PaymentStatus.REFUNDED
+            : purchase.status === 'CANCELLED'
+              ? PaymentStatus.CANCELLED
+              : PaymentStatus.PENDING;
+      if (!canApplyPaymentStatus(current, next)) return false;
+      const status =
+        next === PaymentStatus.APPROVED
+          ? DigitalPurchaseStatus.PAID
+          : [PaymentStatus.REFUNDED, PaymentStatus.CHARGED_BACK].includes(next as never)
+            ? DigitalPurchaseStatus.REFUNDED
+            : [PaymentStatus.CANCELLED, PaymentStatus.REJECTED].includes(next as never)
+              ? DigitalPurchaseStatus.CANCELLED
+              : DigitalPurchaseStatus.PENDING;
+      await tx.digitalProductPurchase.update({
+        where: { id },
+        data: { status, providerPaymentId: response.id?.toString() },
       });
-      await this.rewards.reverseReferralForRefundedOrder(order.id);
-    }
-    return { received: true };
+      if (status !== DigitalPurchaseStatus.PENDING)
+        await tx.digitalPurchaseContract.updateMany({
+          where: { purchaseId: id },
+          data: {
+            status:
+              status === DigitalPurchaseStatus.PAID
+                ? PurchaseContractStatus.ACTIVE
+                : PurchaseContractStatus.VOID,
+          },
+        });
+      return status === DigitalPurchaseStatus.PAID;
+    });
+    if (applied) await this.receipts?.enqueue('digital', id);
+  }
+
+  private async applyServicePayment(id: string, response: MercadoPagoPaymentResponse) {
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM service_orders WHERE id = ${id}::uuid FOR UPDATE`;
+      const order = await tx.serviceOrder.findUniqueOrThrow({ where: { id } });
+      if (
+        Math.round(Number(response.transaction_amount) * 100) !== order.agreedPriceCents ||
+        response.currency_id !== (this.config.get<string>('mercadopago.currencyId') ?? 'ARS') ||
+        (order.externalReference && response.external_reference !== order.externalReference)
+      )
+        throw new BadRequestException('El pago del proveedor no coincide con el pedido.');
+      const next = this.mapPaymentStatus(response.status);
+      if (!canApplyPaymentStatus(order.paymentStatus, next)) return;
+      await tx.serviceOrder.update({
+        where: { id },
+        data: {
+          providerPaymentId: response.id?.toString(),
+          paymentStatus: next,
+          ...(next === PaymentStatus.APPROVED && order.status === ServiceOrderStatus.REQUESTED
+            ? { status: ServiceOrderStatus.ACCEPTED }
+            : {}),
+          ...([
+            PaymentStatus.REFUNDED,
+            PaymentStatus.CHARGED_BACK,
+            PaymentStatus.CANCELLED,
+          ].includes(next as never)
+            ? { status: ServiceOrderStatus.CANCELLED }
+            : {}),
+        },
+      });
+    });
+  }
+
+  async reconcileDigitalPayment(id: string) {
+    const purchase = await this.prisma.digitalProductPurchase.findUnique({
+      where: { id },
+      include: { product: { select: { ownerId: true } } },
+    });
+    if (!purchase) return;
+    const client = this.mercadoPagoPayment(
+      await this.mercadoPagoAccessToken(purchase.product.ownerId),
+    );
+    const response = purchase.providerPaymentId
+      ? await client.get({ id: purchase.providerPaymentId })
+      : purchase.externalReference
+        ? (
+            await client.search({ options: { external_reference: purchase.externalReference } })
+          ).results?.find((item) => item.external_reference === purchase.externalReference)
+        : null;
+    if (response?.id)
+      await this.applyDigitalPayment(
+        id,
+        purchase.providerPaymentId
+          ? (response as MercadoPagoPaymentResponse)
+          : await client.get({ id: String(response.id) }),
+      );
+  }
+
+  async reconcileServicePayment(id: string) {
+    const order = await this.prisma.serviceOrder.findUnique({ where: { id } });
+    if (!order || (!order.providerPaymentId && !order.externalReference)) return;
+    const client = this.mercadoPagoPayment(await this.mercadoPagoAccessToken(order.producerId));
+    const response = order.providerPaymentId
+      ? await client.get({ id: order.providerPaymentId })
+      : (
+          await client.search({ options: { external_reference: order.externalReference! } })
+        ).results?.find((item) => item.external_reference === order.externalReference);
+    if (response?.id)
+      await this.applyServicePayment(
+        id,
+        order.providerPaymentId
+          ? (response as MercadoPagoPaymentResponse)
+          : await client.get({ id: String(response.id) }),
+      );
+  }
+
+  async reconcileOrderPayment(orderId: string): Promise<void> {
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      include: {
+        payments: { orderBy: { createdAt: 'desc' }, take: 1 },
+        items: { take: 1, select: { producerId: true } },
+      },
+    });
+    const payment = order?.payments[0];
+    if (!order || !payment) return;
+    const client = this.mercadoPagoPayment(
+      await this.mercadoPagoAccessToken(order.items[0]?.producerId),
+    );
+    const response = payment.providerPaymentId
+      ? await client.get({ id: payment.providerPaymentId })
+      : (
+          await client.search({ options: { external_reference: order.externalReference } })
+        ).results?.find((item) => item.external_reference === order.externalReference);
+    if (response?.id)
+      await this.applyOrderPayment(
+        order.id,
+        payment.id,
+        payment.providerPaymentId
+          ? (response as MercadoPagoPaymentResponse)
+          : await client.get({ id: String(response.id) }),
+      );
   }
 
   async getOrderStatus(id: string, buyerId?: string, accessToken?: string) {
@@ -1834,43 +2036,44 @@ export class PaymentsService {
     });
   }
 
-  private async lockExclusivePurchases(orderId: string): Promise<void> {
-    const order = await this.prisma.order.findUnique({
+  private async lockExclusivePurchases(
+    orderId: string,
+    tx: Prisma.TransactionClient,
+  ): Promise<void> {
+    const order = await tx.order.findUniqueOrThrow({
       where: { id: orderId },
       select: {
-        items: { select: { beatId: true, exclusive: true, licenseId: true } },
+        items: {
+          where: { exclusive: true },
+          select: { beatId: true, licenseId: true, producerId: true },
+        },
       },
     });
-    const exclusiveItems = order?.items.filter((item) => item.exclusive) ?? [];
-    if (exclusiveItems.length === 0) return;
-    const lockedAt = new Date();
-    await this.prisma.$transaction(async (transaction) => {
-      for (const item of exclusiveItems) {
-        const locked = await transaction.beat.updateMany({
-          where: { id: item.beatId, exclusiveSoldAt: null },
-          data: { exclusiveSoldAt: lockedAt },
+    for (const item of order.items) {
+      const locked = await tx.beat.updateMany({
+        where: { id: item.beatId, exclusiveSoldAt: null, exclusiveReservedOrderId: orderId },
+        data: { exclusiveSoldAt: new Date() },
+      });
+      if (locked.count === 0) {
+        const beat = await tx.beat.findUnique({
+          where: { id: item.beatId },
+          select: { exclusiveSoldAt: true, exclusiveReservedOrderId: true },
         });
-        if (locked.count === 0) continue;
-        await transaction.beatLicense.updateMany({
-          where: { beatId: item.beatId },
-          data: { enabled: false },
-        });
-        await transaction.auditLog.create({
-          data: {
-            userId: (
-              await transaction.beat.findUnique({
-                where: { id: item.beatId },
-                select: { ownerId: true },
-              })
-            )?.ownerId,
-            action: 'BEAT_EXCLUSIVE_SALE_LOCKED',
-            entityType: 'BEAT_LICENSE',
-            entityId: item.licenseId,
-            metadata: { beatId: item.beatId, orderId, lockedAt: lockedAt.toISOString() },
-          },
-        });
+        if (!beat?.exclusiveSoldAt || beat.exclusiveReservedOrderId !== orderId)
+          throw new BadRequestException('La reserva de exclusividad requiere revisión.');
+        continue;
       }
-    });
+      await tx.beatLicense.updateMany({ where: { beatId: item.beatId }, data: { enabled: false } });
+      await tx.auditLog.create({
+        data: {
+          userId: item.producerId,
+          action: 'BEAT_EXCLUSIVE_SALE_LOCKED',
+          entityType: 'BEAT_LICENSE',
+          entityId: item.licenseId,
+          metadata: { beatId: item.beatId, orderId },
+        },
+      });
+    }
   }
 
   private allocatePrices(lines: Array<{ priceCents: number }>, totalCents: number) {

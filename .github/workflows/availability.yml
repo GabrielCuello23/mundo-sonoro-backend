@@ -18,6 +18,7 @@ jobs:
     timeout-minutes: 2
     env:
       OPS_PROBE_BASE_URL: https://api.mundosonoro.com/api/v1
+      OPS_PROBE_WEB_URLS: https://mundosonoro.com,https://admin.mundosonoro.com/login
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

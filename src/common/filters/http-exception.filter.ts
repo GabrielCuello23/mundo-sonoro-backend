@@ -14,6 +14,12 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     response.status(status).json({
       statusCode: status,
+      code:
+        typeof exceptionResponse === 'object' &&
+        exceptionResponse !== null &&
+        'code' in exceptionResponse
+          ? exceptionResponse.code
+          : `HTTP_${status}`,
       timestamp: new Date().toISOString(),
       path: request.path,
       error: exceptionResponse ?? 'Internal Server Error',

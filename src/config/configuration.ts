@@ -13,7 +13,15 @@ export default () => ({
       .map((origin) => origin.trim())
       .filter(Boolean),
     corsStoreDomain: process.env.CORS_STORE_DOMAIN ?? 'mundosonoro.com',
-    trustProxy: process.env.TRUST_PROXY === 'true',
+    // Trust only explicitly configured proxy networks, never arbitrary forwarding headers.
+    trustProxy:
+      !process.env.TRUST_PROXY || process.env.TRUST_PROXY === 'false'
+        ? false
+        : process.env.TRUST_PROXY === 'true'
+          ? ['loopback']
+          : process.env.TRUST_PROXY.split(',')
+              .map((value) => value.trim())
+              .filter(Boolean),
   },
   database: {
     url: process.env.DATABASE_URL,
@@ -34,6 +42,8 @@ export default () => ({
     sessionTtlSeconds: Number(process.env.SESSION_TTL_SECONDS ?? 60 * 60 * 24 * 7),
     exposeDevCode: process.env.AUTH_EXPOSE_DEV_CODE === 'true',
     cookieSameSite: process.env.SESSION_COOKIE_SAMESITE ?? 'lax',
+    cookieSecure:
+      process.env.NODE_ENV === 'production' || process.env.SESSION_COOKIE_SECURE === 'true',
     loginMaxAttempts: Number(process.env.AUTH_LOGIN_MAX_ATTEMPTS ?? 5),
     loginWindowSeconds: Number(process.env.AUTH_LOGIN_WINDOW_SECONDS ?? 900),
     codeMaxAttempts: Number(process.env.AUTH_CODE_MAX_ATTEMPTS ?? 5),

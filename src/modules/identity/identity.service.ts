@@ -289,6 +289,9 @@ export class IdentityService {
   }
 
   async quickAdminLogin(dto: QuickAdminLoginDto, context?: SessionContext): Promise<AuthResult> {
+    if (this.config.get<string>('app.nodeEnv') !== 'development') {
+      throw new ServiceUnavailableException('El acceso rápido no está disponible');
+    }
     const pinHash = this.config.get<string>('auth.quickAdminPinHash');
     if (!pinHash || !/^[a-f0-9]{64}$/.test(pinHash)) {
       throw new ServiceUnavailableException('El acceso rápido no está disponible');
@@ -754,7 +757,10 @@ export class IdentityService {
       if (
         this.isAdminRole(user.role) &&
         payload.reason !== 'admin-mfa' &&
-        payload.reason !== 'admin-quick'
+        !(
+          payload.reason === 'admin-quick' &&
+          this.config.get<string>('app.nodeEnv') === 'development'
+        )
       )
         throw new Error('Second factor required');
       return this.sessionUser(user);

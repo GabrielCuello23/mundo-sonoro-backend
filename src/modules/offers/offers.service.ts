@@ -172,13 +172,22 @@ export class OffersService {
       throw new BadRequestException('Solo podés aceptar una contraoferta del productor.');
     if (dto.action === OfferResponseAction.COUNTER && dto.amountCents === undefined)
       throw new BadRequestException('La contraoferta necesita un precio.');
+    const lastProposal = [...offer.messages]
+      .reverse()
+      .find((item) => item.proposedAmountCents !== null);
+    const proposerId = lastProposal?.senderId ?? offer.buyerId;
+    if (dto.action !== OfferResponseAction.REJECT && proposerId === userId)
+      throw new BadRequestException('Esperá la respuesta de la otra parte.');
+    if (dto.action !== OfferResponseAction.COUNTER && dto.amountCents !== undefined)
+      throw new BadRequestException('Solo una contraoferta puede modificar el precio.');
     const nextStatus =
       dto.action === OfferResponseAction.ACCEPT
         ? OfferStatus.ACCEPTED
         : dto.action === OfferResponseAction.REJECT
           ? OfferStatus.REJECTED
           : OfferStatus.COUNTERED;
-    const amountCents = dto.amountCents ?? offer.amountCents;
+    const amountCents =
+      dto.action === OfferResponseAction.COUNTER ? dto.amountCents! : offer.amountCents;
     const message =
       dto.message?.trim() ||
       (dto.action === OfferResponseAction.ACCEPT
@@ -186,15 +195,24 @@ export class OffersService {
         : dto.action === OfferResponseAction.REJECT
           ? 'Oferta rechazada.'
           : 'Contraoferta enviada.');
-    const updated = await this.prisma.offer.update({
-      where: { id },
-      data: {
-        status: nextStatus,
-        amountCents,
-        acceptedAt: nextStatus === OfferStatus.ACCEPTED ? new Date() : undefined,
-        messages: { create: { senderId: userId, message, proposedAmountCents: amountCents } },
-      },
-      include: negotiationInclude,
+    const updated = await this.prisma.$transaction(async (transaction) => {
+      const changed = await transaction.offer.updateMany({
+        where: { id, status: offer.status, revision: offer.revision },
+        data: {
+          status: nextStatus,
+          revision: { increment: 1 },
+          amountCents,
+          acceptedAt: nextStatus === OfferStatus.ACCEPTED ? new Date() : undefined,
+        },
+      });
+      if (changed.count !== 1)
+        throw new BadRequestException(
+          'La oferta cambió. Actualizá la conversación antes de responder.',
+        );
+      await transaction.offerMessage.create({
+        data: { offerId: id, senderId: userId, message, proposedAmountCents: amountCents },
+      });
+      return transaction.offer.findUniqueOrThrow({ where: { id }, include: negotiationInclude });
     });
     const recipientId = isProducer ? offer.buyerId : offer.producerId;
     const notificationType =
@@ -337,6 +355,11 @@ export class OffersService {
       id: offer.id,
       status: offer.status,
       amountCents: offer.amountCents,
+      awaitingUserId:
+        ([...offer.messages].reverse().find((item) => item.proposedAmountCents !== null)
+          ?.senderId ?? offer.buyerId) === offer.buyerId
+          ? offer.producerId
+          : offer.buyerId,
       originalPriceCents: snapshot.priceCents,
       message: offer.message,
       expiresAt: offer.expiresAt?.toISOString() ?? null,

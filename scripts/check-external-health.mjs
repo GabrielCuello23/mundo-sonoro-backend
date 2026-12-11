@@ -16,4 +16,16 @@ for (const path of ['health/live', 'health']) {
     console.error(JSON.stringify({ event: 'external_health_probe', path, ok: false, reason: error.message, durationMs: Date.now() - started }));
   }
 }
+for (const address of (process.env.OPS_PROBE_WEB_URLS ?? '').split(',').filter(Boolean)) {
+  const page = new URL(address);
+  if (page.protocol !== 'https:' || page.username || page.password) throw new Error('Public HTTPS pages are required');
+  try {
+    const response = await fetch(page, { signal: AbortSignal.timeout(15000), redirect: 'follow' });
+    if (!response.ok || !response.headers.get('content-type')?.includes('text/html') || !(await response.text()).includes('Mundo Sonoro')) throw new Error(`Page unavailable (${response.status})`);
+    console.info(JSON.stringify({ event: 'external_page_probe', host: page.hostname, ok: true }));
+  } catch (error) {
+    failed = true;
+    console.error(JSON.stringify({ event: 'external_page_probe', host: page.hostname, ok: false, reason: error.message }));
+  }
+}
 process.exitCode = failed ? 1 : 0;

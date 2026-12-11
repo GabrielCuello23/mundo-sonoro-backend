@@ -31,7 +31,13 @@ describe('quick administrator login', () => {
     authSession: { create: jest.fn(), findUnique: jest.fn() },
   };
   const config = {
-    get: jest.fn((key: string) => (key === 'auth.quickAdminPinHash' ? pinHash : undefined)),
+    get: jest.fn((key: string) =>
+      key === 'auth.quickAdminPinHash'
+        ? pinHash
+        : key === 'app.nodeEnv'
+          ? 'development'
+          : undefined,
+    ),
     getOrThrow: jest.fn(() => 'unit-test-secret'),
   };
 
@@ -90,8 +96,18 @@ describe('quick administrator login', () => {
     expect(prisma.authRateLimit.upsert).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['production', 'staging', 'test'])(
+    'rejects quick access in %s even with a valid PIN',
+    async (environment) => {
+      config.get.mockImplementationOnce(() => environment);
+      const service = new IdentityService(prisma as never, config as never, {} as never);
+      await expect(service.quickAdminLogin({ email: user.email, pin })).rejects.toThrow();
+      expect(prisma.authSession.create).not.toHaveBeenCalled();
+    },
+  );
+
   it('is unavailable without a configured PIN hash', async () => {
-    config.get.mockImplementationOnce(() => undefined);
+    config.get.mockImplementationOnce(() => 'development').mockImplementationOnce(() => undefined);
     const service = new IdentityService(prisma as never, config as never, {} as never);
     await expect(service.quickAdminLogin({ email: user.email, pin })).rejects.toThrow();
     expect(prisma.authSession.create).not.toHaveBeenCalled();

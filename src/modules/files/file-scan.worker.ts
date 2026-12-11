@@ -10,6 +10,7 @@ import { Worker, type Job } from 'bullmq';
 import Redis from 'ioredis';
 import { FILE_SCAN_HEARTBEAT } from '../health/health.service';
 import net from 'node:net';
+import { freezeUpload } from './immutable-upload';
 import { FILE_SCAN_QUEUE, type FileScanJob } from './file-scan-queue.service';
 
 import { generateAudioPreview } from './audio-preview';
@@ -51,8 +52,16 @@ async function scanAsset(job: Job<FileScanJob>): Promise<void> {
   const startedAt = Date.now();
   let antivirusDurationMs: number | undefined;
   let outcome: 'clean' | 'infected' | 'error' = 'error';
+  let frozenKey: string | undefined;
   try {
-    const object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: asset.objectKey }));
+    const frozen = await freezeUpload(s3, bucket, asset);
+    frozenKey = frozen.objectKey;
+    await prisma.storageDeletionJob.create({
+      data: { objectKey: frozenKey, availableAt: new Date(Date.now() + 86400000) },
+    });
+    const object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: frozenKey }));
+    if (Number(object.ContentLength) !== asset.sizeBytes)
+      throw new Error('Frozen upload size mismatch.');
     if (!object.Body) throw new Error('El archivo no tiene contenido para analizar.');
 
     const scanStartedAt = Date.now();
@@ -75,12 +84,12 @@ async function scanAsset(job: Job<FileScanJob>): Promise<void> {
     }
 
     const preview =
-      asset.kind === FileAssetKind.AUDIO ? await generateAudioPreview(s3, bucket, asset) : {};
+      asset.kind === FileAssetKind.AUDIO ? await generateAudioPreview(s3, bucket, frozen) : {};
     const cleanKey = asset.objectKey.replace(/^quarantine\//, '');
     await s3.send(
       new CopyObjectCommand({
         Bucket: bucket,
-        CopySource: `${bucket}/${asset.objectKey.split('/').map(encodeURIComponent).join('/')}`,
+        CopySource: `${bucket}/${frozenKey.split('/').map(encodeURIComponent).join('/')}`,
         Key: cleanKey,
         MetadataDirective: 'COPY',
       }),
@@ -98,8 +107,29 @@ async function scanAsset(job: Job<FileScanJob>): Promise<void> {
       },
     });
     await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: asset.objectKey }));
+    await prisma.storageDeletionJob.upsert({
+      where: { objectKey: asset.objectKey },
+      create: {
+        objectKey: asset.objectKey,
+        availableAt: new Date(Date.now() + 2 * 60 * 60 * 1000),
+      },
+      update: { availableAt: new Date(Date.now() + 2 * 60 * 60 * 1000) },
+    });
     outcome = 'clean';
   } finally {
+    try {
+      if (frozenKey) {
+        await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: frozenKey }));
+        await prisma.storageDeletionJob.deleteMany({ where: { objectKey: frozenKey } });
+      }
+    } catch {
+      if (frozenKey)
+        await prisma.storageDeletionJob.upsert({
+          where: { objectKey: frozenKey },
+          create: { objectKey: frozenKey },
+          update: {},
+        });
+    }
     console.info(
       JSON.stringify({
         event: 'file_scan_completed',

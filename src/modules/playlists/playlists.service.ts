@@ -181,7 +181,7 @@ export class PlaylistsService {
 
   async getPublic(slug: string) {
     const playlist = await this.prisma.playlist.findFirst({
-      where: { slug, isPublic: true },
+      where: { slug, isPublic: true, owner: { isActive: true } },
       include: {
         owner: { select: { username: true, displayName: true } },
         items: {
@@ -189,6 +189,7 @@ export class PlaylistsService {
           where: {
             beat: {
               status: 'PUBLISHED',
+              owner: { isActive: true, role: 'PRODUCER' },
               OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
             },
           },
@@ -229,6 +230,7 @@ export class PlaylistsService {
           where: {
             beat: {
               status: 'PUBLISHED',
+              owner: { isActive: true, role: 'PRODUCER' },
               OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
             },
           },
@@ -241,12 +243,13 @@ export class PlaylistsService {
 
   async copyPublic(ownerId: string, slug: string, name?: string) {
     const source = await this.prisma.playlist.findFirst({
-      where: { slug, isPublic: true },
+      where: { slug, isPublic: true, owner: { isActive: true } },
       include: {
         items: {
           where: {
             beat: {
               status: 'PUBLISHED',
+              owner: { isActive: true, role: 'PRODUCER' },
               OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
             },
           },
@@ -278,7 +281,7 @@ export class PlaylistsService {
 
   async listPublicIndex() {
     const playlists = await this.prisma.playlist.findMany({
-      where: { isPublic: true },
+      where: { isPublic: true, owner: { isActive: true } },
       select: { slug: true, updatedAt: true },
       orderBy: { updatedAt: 'desc' },
     });

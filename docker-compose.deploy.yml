@@ -1,5 +1,12 @@
+x-logging: &bounded-logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '3'
+
 services:
   postgres:
+    logging: *bounded-logging
     image: postgres:16-alpine
     container_name: mundo-sonoro-postgres
     restart: unless-stopped
@@ -16,7 +23,10 @@ services:
       retries: 10
 
   redis:
+    logging: *bounded-logging
     image: redis:7-alpine
+    command: ['redis-server', '--appendonly', 'yes', '--appendfsync', 'everysec', '--maxmemory', '128mb', '--maxmemory-policy', 'noeviction']
+    mem_limit: 192m
     container_name: mundo-sonoro-redis
     restart: unless-stopped
     volumes:
@@ -28,6 +38,7 @@ services:
       retries: 10
 
   clamav:
+    logging: *bounded-logging
     image: clamav/clamav:1.4.7@sha256:ae2405b10591b9a707ff4ae84da4e40c774ee0eecfe61a24316708ce6def79f2
     platform: linux/amd64
     container_name: mundo-sonoro-clamav
@@ -61,6 +72,9 @@ services:
     restart: "no"
 
   api:
+    mem_limit: 512m
+    pids_limit: 128
+    logging: *bounded-logging
     env_file:
       - .env.deploy
     build:
@@ -70,6 +84,7 @@ services:
     environment:
       NODE_ENV: production
       PORT: 3001
+      TRUST_PROXY: ${TRUST_PROXY:-loopback}
       API_PREFIX: api/v1
       DOCS_PATH: docs
       DATABASE_URL: postgresql://mundo_sonoro:${POSTGRES_PASSWORD}@postgres:5432/mundo_sonoro?schema=public
@@ -95,9 +110,18 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
-    command: ["sh", "-c", "npm run db:deploy && node dist/main.js"]
+    command: ["node", "dist/main.js"]
 
   file-scan-worker:
+    mem_limit: 512m
+    pids_limit: 128
+    healthcheck:
+      test: ['CMD', 'node', '-e', "const R=require('ioredis');const r=new R(process.env.REDIS_URL,{maxRetriesPerRequest:1});r.get('mundo-sonoro:file-scan:heartbeat').then(v=>{r.disconnect();process.exit(v?0:1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+    logging: *bounded-logging
     env_file:
       - .env.deploy
     build:

@@ -40,6 +40,8 @@ export class RateLimitGuard implements CanActivate {
   private policyFor(request: Request): Policy | undefined {
     const path = request.path;
     const method = request.method;
+    if (method === 'POST' && path.endsWith('/assistant/messages'))
+      return { name: 'assistant', limit: 15, windowSeconds: 60 };
     if (method === 'POST' && path.endsWith('/auth/register'))
       return { name: 'auth-register', limit: 10, windowSeconds: 900 };
     if (method === 'POST' && path.includes('/auth/login/'))

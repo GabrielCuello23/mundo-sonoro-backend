@@ -113,31 +113,34 @@ export class FilesService {
       throw new BadRequestException('El archivo supera el límite de 1 GB.');
     }
 
-    const currentStorage = await this.prisma.fileAsset.aggregate({
-      where: { ownerId, status: { notIn: [FileAssetStatus.FAILED, FileAssetStatus.INFECTED] } },
-      _sum: { sizeBytes: true },
-    });
-    if ((currentStorage._sum.sizeBytes ?? 0) + dto.sizeBytes > MAX_OWNER_STORAGE_BYTES) {
-      throw new BadRequestException('Se alcanzó el límite de almacenamiento de la cuenta.');
-    }
+    const asset = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${ownerId}))::text`;
+      const currentStorage = await tx.fileAsset.aggregate({
+        where: { ownerId, status: { notIn: [FileAssetStatus.FAILED, FileAssetStatus.INFECTED] } },
+        _sum: { sizeBytes: true },
+      });
+      if ((currentStorage._sum.sizeBytes ?? 0) + dto.sizeBytes > MAX_OWNER_STORAGE_BYTES) {
+        throw new BadRequestException('Se alcanzó el límite de almacenamiento de la cuenta.');
+      }
 
-    const folder =
-      kind === FileAssetKind.IMAGE
-        ? 'images'
-        : kind === FileAssetKind.AUDIO
-          ? 'audio'
-          : 'downloads';
-    const objectKey = `quarantine/${folder}/${ownerId}/${randomUUID()}.${extension}`;
-    const asset = await this.prisma.fileAsset.create({
-      data: {
-        ownerId,
-        kind,
-        objectKey,
-        originalName,
-        extension,
-        mimeType: dto.contentType,
-        sizeBytes: dto.sizeBytes,
-      },
+      const folder =
+        kind === FileAssetKind.IMAGE
+          ? 'images'
+          : kind === FileAssetKind.AUDIO
+            ? 'audio'
+            : 'downloads';
+      const objectKey = `quarantine/${folder}/${ownerId}/${randomUUID()}.${extension}`;
+      return tx.fileAsset.create({
+        data: {
+          ownerId,
+          kind,
+          objectKey,
+          originalName,
+          extension,
+          mimeType: dto.contentType,
+          sizeBytes: dto.sizeBytes,
+        },
+      });
     });
 
     try {
@@ -145,8 +148,9 @@ export class FilesService {
         this.getClient(),
         new PutObjectCommand({
           Bucket: this.bucket(),
-          Key: objectKey,
+          Key: asset.objectKey,
           ContentType: dto.contentType,
+          ContentLength: dto.sizeBytes,
         }),
         { expiresIn: this.presignTtl() },
       );
@@ -252,18 +256,55 @@ export class FilesService {
   }
 
   async remove(ownerId: string, id: string): Promise<void> {
-    const asset = await this.findOwnedAsset(ownerId, id);
-    const linkedBeat = await this.prisma.beat.findFirst({
-      where: { OR: [{ audioAssetId: asset.id }, { coverAssetId: asset.id }] },
-      select: { id: true },
-    });
-    if (linkedBeat)
-      throw new BadRequestException('No se puede eliminar un archivo asociado a un beat.');
-    await this.getClient().send(
-      new DeleteObjectCommand({ Bucket: this.bucket(), Key: asset.objectKey }),
+    const asset = await this.prisma.$transaction(
+      async (tx) => {
+        const candidate = await tx.fileAsset.findFirst({
+          where: {
+            id,
+            ownerId,
+            avatarUser: null,
+            audioBeat: null,
+            coverBeat: null,
+            beatFiles: { none: {} },
+            orderItemFiles: { none: {} },
+            digitalPurchaseFiles: { none: {} },
+            digitalProductCovers: { none: {} },
+            digitalProductPreviews: { none: {} },
+            digitalProductPreviewItems: { none: {} },
+            digitalProductFiles: { none: {} },
+            serviceOrderFiles: { none: {} },
+            serviceDeliveries: { none: {} },
+          },
+        });
+        if (!candidate)
+          throw new BadRequestException(
+            'El archivo está asociado a contenido o compras y no se puede eliminar.',
+          );
+        // Foreign keys arbitrate concurrent attachments before touching remote objects.
+        await tx.fileAsset.delete({ where: { id, ownerId } });
+        await tx.storageDeletionJob.createMany({
+          data: [candidate.objectKey, candidate.previewObjectKey]
+            .filter((key): key is string => Boolean(key))
+            .map((objectKey) => ({ objectKey })),
+          skipDuplicates: true,
+        });
+        return candidate;
+      },
+      { isolationLevel: 'Serializable' },
     );
-    if (asset.previewObjectKey) await this.deleteObjectIfPresent(asset.previewObjectKey);
-    await this.prisma.fileAsset.delete({ where: { id: asset.id } });
+    await this.purgeObject(asset.objectKey);
+    if (asset.previewObjectKey) await this.purgeObject(asset.previewObjectKey);
+  }
+
+  async purgeObject(objectKey: string): Promise<void> {
+    try {
+      await this.getClient().send(
+        new DeleteObjectCommand({ Bucket: this.bucket(), Key: objectKey }),
+      );
+      await this.prisma.storageDeletionJob.deleteMany({ where: { objectKey } });
+    } catch {
+      this.logger.warn('Storage deletion pending; the maintenance worker will retry.');
+    }
   }
 
   getClientForPresign(): S3Client {
@@ -352,7 +393,7 @@ export class FilesService {
   }
 
   private presignTtl(): number {
-    return this.config.get<number>('r2.presignTtlSeconds') ?? 900;
+    return Math.min(3600, Math.max(60, this.config.get<number>('r2.presignTtlSeconds') ?? 900));
   }
 
   private async markFailed(id: string, error: string): Promise<void> {

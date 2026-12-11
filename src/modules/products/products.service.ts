@@ -518,15 +518,8 @@ export class ProductsService {
     const purchase = await this.prisma.digitalProductPurchase.findUnique({
       where: { id },
       include: {
-        product: {
-          include: {
-            files: {
-              where: { role: DigitalProductFileRole.DOWNLOAD },
-              orderBy: { sortOrder: 'asc' },
-              include: { asset: true },
-            },
-          },
-        },
+        product: { select: { title: true } },
+        deliveryFiles: { include: { asset: true }, orderBy: { id: 'asc' } },
       },
     });
     if (!purchase || purchase.status !== 'PAID')
@@ -546,7 +539,7 @@ export class ProductsService {
       title: purchase.product.title,
       status: purchase.status,
       files: await Promise.all(
-        purchase.product.files.map(async (file) => ({
+        purchase.deliveryFiles.map(async (file) => ({
           id: file.id,
           label: file.label ?? file.asset.originalName,
           downloadUrl: (await this.files.withUrl(file.asset)).downloadUrl ?? null,
@@ -635,12 +628,29 @@ export class ProductsService {
   async updateServiceOrderStatus(producerId: string, id: string, dto: UpdateServiceOrderStatusDto) {
     const order = await this.prisma.serviceOrder.findFirst({ where: { id, producerId } });
     if (!order) throw new NotFoundException('Pedido de servicio no encontrado.');
-    return this.prisma.serviceOrder.update({ where: { id }, data: { status: dto.status } });
+    const allowed: Partial<Record<ServiceOrderStatus, ServiceOrderStatus[]>> = {
+      REQUESTED: [ServiceOrderStatus.ACCEPTED, ServiceOrderStatus.REJECTED],
+      ACCEPTED: [ServiceOrderStatus.IN_PROGRESS, ServiceOrderStatus.REJECTED],
+      REVISION: [ServiceOrderStatus.IN_PROGRESS],
+    };
+    if (!allowed[order.status]?.includes(dto.status))
+      throw new BadRequestException('Transición de pedido no permitida.');
+    if (dto.status === ServiceOrderStatus.IN_PROGRESS && order.paymentStatus !== 'APPROVED')
+      throw new BadRequestException('El pago debe estar aprobado antes de iniciar el trabajo.');
+    return this.prisma.serviceOrder.update({
+      where: { id, status: order.status },
+      data: { status: dto.status },
+    });
   }
 
   async deliverServiceOrder(producerId: string, id: string, dto: DeliverServiceOrderDto) {
     const order = await this.prisma.serviceOrder.findFirst({ where: { id, producerId } });
     if (!order) throw new NotFoundException('Pedido de servicio no encontrado.');
+    if (
+      order.paymentStatus !== 'APPROVED' ||
+      !['ACCEPTED', 'IN_PROGRESS', 'REVISION'].includes(order.status)
+    )
+      throw new BadRequestException('El pedido debe estar pagado y en curso antes de entregar.');
     if (dto.assetId) await this.assertAsset(producerId, dto.assetId);
     return this.prisma.$transaction(async (tx) => {
       const delivery = await tx.serviceDelivery.create({
@@ -875,7 +885,10 @@ export class ProductsService {
     const deliveries = await Promise.all(
       (order.deliveries ?? []).map(async (delivery: any) => ({
         ...delivery,
-        asset: delivery.asset ? await this.files.withUrl(delivery.asset) : null,
+        asset:
+          delivery.asset && order.paymentStatus === 'APPROVED'
+            ? await this.files.withUrl(delivery.asset)
+            : null,
       })),
     );
     return {

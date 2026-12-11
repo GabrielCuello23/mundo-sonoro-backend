@@ -32,12 +32,18 @@ export class RedisRateLimitService implements OnModuleDestroy {
 
     try {
       await this.connect();
-      const count = await this.client!.incr(key);
-      if (count === 1) await this.client!.expire(key, windowSeconds);
+      const [count, ttl] = (await this.client!.eval(
+        `local count = redis.call('INCR', KEYS[1])
+         if count == 1 or redis.call('TTL', KEYS[1]) < 0 then
+           redis.call('EXPIRE', KEYS[1], ARGV[1])
+         end
+         return {count, redis.call('TTL', KEYS[1])}`,
+        { keys: [key], arguments: [String(windowSeconds)] },
+      )) as number[];
       return {
         allowed: count <= limit,
         remaining: Math.max(0, limit - count),
-        retryAfterSeconds: windowSeconds,
+        retryAfterSeconds: Math.max(1, ttl),
       };
     } catch (error) {
       this.logger.error(`Redis rate limit unavailable: ${String(error)}`);
@@ -55,11 +61,20 @@ export class RedisRateLimitService implements OnModuleDestroy {
 
   private async connect(): Promise<void> {
     if (!this.client) {
-      this.client = createClient({ url: this.redisUrl });
+      this.client = createClient({
+        url: this.redisUrl,
+        disableOfflineQueue: true,
+        socket: { connectTimeout: 1500, reconnectStrategy: false },
+      });
       this.client.on('error', (error) => this.logger.error(`Redis error: ${String(error)}`));
     }
-    if (this.client.isOpen) return;
-    this.connectPromise ??= this.client.connect().then(() => undefined);
+    if (this.client.isReady) return;
+    this.connectPromise ??= this.client
+      .connect()
+      .then(() => undefined)
+      .finally(() => {
+        this.connectPromise = undefined;
+      });
     try {
       await this.connectPromise;
     } catch (error) {

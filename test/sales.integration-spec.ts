@@ -1,3 +1,7 @@
+import { OffersService } from '../src/modules/offers/offers.service';
+import { ProductsService } from '../src/modules/products/products.service';
+import { OfferResponseAction } from '../src/modules/offers/dto/respond-offer.dto';
+import { NotificationsService } from '../src/modules/notifications/notifications.service';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
@@ -44,16 +48,25 @@ const mockCreate = jest.fn(async ({ body }: { body: Record<string, unknown> }) =
   const payment = {
     ...body,
     id: String(1000 + mockCreateCalls),
-    status: body.token,
+    status: body.token === 'lost-response' ? 'approved' : body.token,
     currency_id: 'ARS',
   };
   mockPayments.set(payment.id, payment);
+  if (body.token === 'lost-response') throw new Error('Connection lost after provider approval');
   return payment;
 });
 const mockGet = jest.fn(async ({ id }: { id: string }) => mockPayments.get(String(id)));
 jest.mock('mercadopago', () => ({
   MercadoPagoConfig: jest.fn(),
-  Payment: jest.fn(() => ({ create: mockCreate, get: mockGet })),
+  Payment: jest.fn(() => ({
+    create: mockCreate,
+    get: mockGet,
+    search: jest.fn(async ({ options }: { options: { external_reference: string } }) => ({
+      results: [...mockPayments.values()].filter(
+        (item) => item.external_reference === options.external_reference,
+      ),
+    })),
+  })),
   Order: jest.fn(),
 }));
 
@@ -97,15 +110,19 @@ function encryptToken(value: string) {
   const encrypted = Buffer.concat([cipher.update(value), cipher.final()]);
   return [iv, cipher.getAuthTag(), encrypted].map((part) => part.toString('base64url')).join('.');
 }
-async function purchase(status = 'approved', cookie = buyerCookie, key = randomUUID()) {
+async function purchase(
+  status = 'approved',
+  cookie = buyerCookie,
+  key = randomUUID(),
+  selection = { beatId, licenseId },
+) {
   return request(app.getHttpServer())
     .post('/api/v1/payments/mercadopago')
     .set('cookie', cookie)
     .set('origin', origin)
     .set('idempotency-key', key)
     .send({
-      beatId,
-      licenseId,
+      ...selection,
       buyerEmail: 'buyer@sales.test',
       acceptLicenseTerms: true,
       acceptPlatformTerms: true,
@@ -137,6 +154,11 @@ describe('complete beat sale and recovery', () => {
         return;
       }
       const key = decodeURIComponent(url.pathname.replace(/^\/test\//, ''));
+      if (req.method === 'DELETE') {
+        objects.delete(key);
+        res.writeHead(204).end();
+        return;
+      }
       if (req.method === 'PUT') {
         const chunks: Buffer[] = [];
         for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -189,6 +211,9 @@ describe('complete beat sale and recovery', () => {
         PaymentsService,
         PurchasesService,
         SubscriptionsService,
+        NotificationsService,
+        OffersService,
+        ProductsService,
         RewardsService,
         FilesService,
         FileScanQueueService,
@@ -581,9 +606,9 @@ describe('complete beat sale and recovery', () => {
 
   it('handles provider failure without granting files', async () => {
     const response = await purchase('provider-error');
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(503);
     const order = await db.order.findFirstOrThrow({
-      where: { status: 'REJECTED', payments: { some: { statusDetail: 'provider_error' } } },
+      where: { status: 'PENDING', payments: { some: { providerPaymentId: null } } },
     });
     await request(app.getHttpServer())
       .get(`/api/v1/purchases/${order.id}/downloads`)
@@ -640,6 +665,305 @@ describe('complete beat sale and recovery', () => {
       .set('cookie', cookie)
       .expect(200);
     expect(returning.body.share).toBe(true);
+  });
+
+  it('protects negotiation prices and enforces the other participant turn', async () => {
+    const offers = app.get(OffersService);
+    const offer = await offers.createOffer(buyerId, { beatId, licenseId, amountCents: 1000 });
+    await expect(
+      offers.respondToOffer(buyerId, offer.id, {
+        action: OfferResponseAction.COUNTER,
+        amountCents: 1,
+      }),
+    ).rejects.toThrow();
+    await offers.respondToOffer(producerId, offer.id, {
+      action: OfferResponseAction.COUNTER,
+      amountCents: 900,
+    });
+    await expect(
+      offers.respondToOffer(buyerId, offer.id, {
+        action: OfferResponseAction.ACCEPT,
+        amountCents: 1,
+      }),
+    ).rejects.toThrow();
+    const accepted = await offers.respondToOffer(buyerId, offer.id, {
+      action: OfferResponseAction.ACCEPT,
+    });
+    expect(accepted.amountCents).toBe(900);
+    expect(accepted.status).toBe('ACCEPTED');
+  });
+
+  it('applies a subscription payment only once under concurrent retries', async () => {
+    const subscriptions = app.get(SubscriptionsService);
+    await subscriptions.ensureForProducer(producerId);
+    await db.producerSubscription.update({
+      where: { userId: producerId },
+      data: { currentPeriodEndsAt: new Date(Date.now() + 10 * 86400000) },
+    });
+    await Promise.all(
+      Array.from({ length: 3 }, () =>
+        subscriptions.activateMonthly(producerId, 'subscription-once', 'approved', {}),
+      ),
+    );
+    const first = await db.producerSubscription.findUniqueOrThrow({
+      where: { userId: producerId },
+    });
+    await subscriptions.activateMonthly(producerId, 'subscription-once', 'approved', {});
+    const replayed = await db.producerSubscription.findUniqueOrThrow({
+      where: { userId: producerId },
+    });
+    expect(replayed.currentPeriodEndsAt).toEqual(first.currentPeriodEndsAt);
+    expect(
+      await db.producerSubscriptionPayment.count({
+        where: { providerPaymentId: 'subscription-once' },
+      }),
+    ).toBe(1);
+    expect(first.currentPeriodEndsAt!.getTime()).toBeGreaterThan(Date.now() + 35 * 86400000);
+  });
+
+  it('keeps an approved charge paid when a downstream reward task fails', async () => {
+    const rewards = app.get(RewardsService);
+    const spy = jest
+      .spyOn(rewards, 'awardReferralForPaidOrder')
+      .mockRejectedValueOnce(new Error('temporary reward failure'));
+    try {
+      const response = await purchase();
+      expect(response.status).toBe(201);
+      expect(
+        (await db.order.findUniqueOrThrow({ where: { id: response.body.orderId } })).status,
+      ).toBe('PAID');
+      expect(
+        (
+          await db.purchaseContract.findFirstOrThrow({
+            where: { orderItem: { orderId: response.body.orderId } },
+          })
+        ).status,
+      ).toBe('ACTIVE');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('does not delete a sold file before its database references are checked', async () => {
+    const paid = await purchase();
+    const files = app.get(FilesService);
+    await db.beat.update({
+      where: { id: beatId },
+      data: {
+        audioAssetId: (
+          await db.fileAsset.create({
+            data: {
+              ownerId: producerId,
+              originalName: 'replacement.wav',
+              objectKey: 'audio/replacement.wav',
+              extension: 'wav',
+              mimeType: 'audio/wav',
+              sizeBytes: 1,
+              status: 'READY',
+            },
+          })
+        ).id,
+      },
+    });
+    try {
+      await expect(files.remove(producerId, assetId)).rejects.toThrow();
+      expect(objects.has(`audio/${producerId}/master.wav`)).toBe(true);
+      await request(app.getHttpServer())
+        .get(`/api/v1/purchases/${paid.body.orderId}/downloads`)
+        .set('cookie', buyerCookie)
+        .expect(200);
+    } finally {
+      await db.beat.update({ where: { id: beatId }, data: { audioAssetId: assetId } });
+    }
+  });
+
+  it('reserves exclusivity before charging and releases only a rejected reservation', async () => {
+    const audio = await db.fileAsset.create({
+      data: {
+        ownerId: producerId,
+        originalName: 'exclusive.wav',
+        objectKey: 'audio/exclusive.wav',
+        extension: 'wav',
+        mimeType: 'audio/wav',
+        sizeBytes: 1,
+        status: 'READY',
+      },
+    });
+    const beat = await db.beat.create({
+      data: {
+        ownerId: producerId,
+        audioAssetId: audio.id,
+        title: 'Exclusive race',
+        tags: [],
+        status: 'PUBLISHED',
+        licenses: {
+          create: {
+            name: 'Exclusive',
+            type: 'EXCLUSIVE',
+            exclusive: true,
+            priceCents: 1500,
+            deliveryFormat: 'WAV',
+          },
+        },
+      },
+      include: { licenses: true },
+    });
+    objects.set('audio/exclusive.wav', Buffer.from('x'));
+    const selection = { beatId: beat.id, licenseId: beat.licenses[0].id };
+    const calls = mockCreateCalls;
+    const results = await Promise.all([
+      purchase('pending', buyerCookie, randomUUID(), selection),
+      purchase('pending', otherCookie, randomUUID(), selection),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual([201, 400]);
+    expect(mockCreateCalls - calls).toBe(1);
+    const pending = results.find((r) => r.status === 201)!;
+    mockPayments.get(pending.body.paymentId)!.status = 'rejected';
+    await webhook(pending.body.paymentId).expect(201);
+    expect(
+      (await db.beat.findUniqueOrThrow({ where: { id: beat.id } })).exclusiveReservedOrderId,
+    ).toBeNull();
+    const paid = await purchase('approved', buyerCookie, randomUUID(), selection);
+    expect(paid.status).toBe(201);
+    await webhook(paid.body.paymentId).expect(201);
+    expect((await purchase('approved', otherCookie, randomUUID(), selection)).status).toBe(400);
+  });
+
+  it('keeps the sold kit files after the producer replaces the current product files', async () => {
+    const oldFile = await db.fileAsset.create({
+      data: {
+        ownerId: producerId,
+        originalName: 'sold.zip',
+        objectKey: 'downloads/sold.zip',
+        extension: 'zip',
+        mimeType: 'application/zip',
+        sizeBytes: 1,
+        kind: 'DOCUMENT',
+        status: 'READY',
+      },
+    });
+    const newFile = await db.fileAsset.create({
+      data: {
+        ownerId: producerId,
+        originalName: 'replacement.zip',
+        objectKey: 'downloads/replacement.zip',
+        extension: 'zip',
+        mimeType: 'application/zip',
+        sizeBytes: 1,
+        kind: 'DOCUMENT',
+        status: 'READY',
+      },
+    });
+    objects.set(oldFile.objectKey, Buffer.from('a'));
+    objects.set(newFile.objectKey, Buffer.from('b'));
+    const product = await db.digitalProduct.create({
+      data: {
+        ownerId: producerId,
+        title: 'Snapshot kit',
+        slug: 'snapshot-kit',
+        type: 'SOUND_KIT',
+        tags: [],
+        licenseName: 'Kit license',
+        priceCents: 500,
+        status: 'PUBLISHED',
+        visibility: 'PUBLIC',
+        files: { create: { assetId: oldFile.id, role: 'DOWNLOAD' } },
+        licenses: {
+          create: {
+            name: 'Kit license',
+            kind: 'ROYALTY_FREE',
+            priceCents: 500,
+            deliveryFormat: 'ZIP',
+          },
+        },
+      },
+      include: { licenses: true },
+    });
+    const purchase = await app.get(PaymentsService).createMercadoPagoPayment(
+      {
+        digitalProductId: product.id,
+        digitalProductLicenseId: product.licenses[0].id,
+        buyerEmail: 'buyer@sales.test',
+        acceptLicenseTerms: true,
+        acceptPlatformTerms: true,
+        token: 'approved',
+        paymentMethodId: 'visa',
+        installments: 1,
+      },
+      buyerId,
+      randomUUID(),
+    );
+    const id = 'digitalProductPurchaseId' in purchase ? purchase.digitalProductPurchaseId : '';
+    await db.digitalProductFile.deleteMany({ where: { productId: product.id } });
+    await db.digitalProductFile.create({
+      data: { productId: product.id, assetId: newFile.id, role: 'DOWNLOAD' },
+    });
+    const downloads = await app.get(ProductsService).getDigitalPurchaseDownloads(id, buyerId);
+    expect(downloads.files).toHaveLength(1);
+    expect(downloads.files[0].label).toBe('sold.zip');
+    expect(downloads.files[0].downloadUrl).toContain('sold.zip');
+    await expect(app.get(FilesService).remove(producerId, oldFile.id)).rejects.toThrow();
+  });
+
+  it('does not rewind a completed service on duplicate payment webhooks and revokes refunded delivery', async () => {
+    const offering = await db.serviceOffering.create({
+      data: {
+        ownerId: producerId,
+        title: 'Mixing',
+        slug: 'mixing-test',
+        category: 'MIXING',
+        description: 'Mixing service',
+        priceCents: 1000,
+        deliveryDays: 3,
+        includes: [],
+        status: 'PUBLISHED',
+      },
+    });
+    const order = await db.serviceOrder.create({
+      data: {
+        offeringId: offering.id,
+        buyerId,
+        producerId,
+        buyerEmail: 'buyer@sales.test',
+        brief: 'Test service',
+        agreedPriceCents: 1000,
+        deliveryDays: 3,
+        status: 'COMPLETED',
+        paymentStatus: 'APPROVED',
+        providerPaymentId: 'service-duplicate',
+        externalReference: 'service-test',
+      },
+    });
+    await db.serviceDelivery.create({ data: { orderId: order.id, assetId } });
+    mockPayments.set('service-duplicate', {
+      id: 'service-duplicate',
+      status: 'approved',
+      transaction_amount: 10,
+      currency_id: 'ARS',
+      external_reference: 'service-test',
+    });
+    await webhook('service-duplicate').expect(201);
+    expect((await db.serviceOrder.findUniqueOrThrow({ where: { id: order.id } })).status).toBe(
+      'COMPLETED',
+    );
+    mockPayments.get('service-duplicate')!.status = 'refunded';
+    await webhook('service-duplicate').expect(201);
+    const orders = await app.get(ProductsService).listServiceOrders(buyerId, false);
+    expect(orders.find((item) => item.id === order.id)!.deliveries[0].asset).toBeNull();
+  });
+
+  it('reconciles a lost approved response without charging again on retry', async () => {
+    const key = randomUUID();
+    const before = mockCreateCalls;
+    expect((await purchase('lost-response', buyerCookie, key)).status).toBe(503);
+    const replay = await purchase('approved', buyerCookie, key);
+    expect(replay.status).toBe(201);
+    expect(replay.body.status).toBe('pending');
+    await app.get(PaymentsService).reconcileOrderPayment(replay.body.orderId);
+    expect((await db.order.findUniqueOrThrow({ where: { id: replay.body.orderId } })).status).toBe(
+      'PAID',
+    );
+    expect(mockCreateCalls - before).toBe(1);
   });
 
   browserIt(

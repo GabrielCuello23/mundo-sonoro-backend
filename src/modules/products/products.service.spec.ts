@@ -30,6 +30,7 @@ describe('ProductsService digital products', () => {
       accessTokenHash: createHash('sha256').update(token).digest('hex'),
       accessTokenExpiresAt: new Date(Date.now() + 60_000),
       product: { title: 'Kit', files: [] },
+      deliveryFiles: [],
       contract: { id: 'contract', createdAt: new Date(), acceptedAt: null },
     };
     prisma.digitalProductPurchase.findUnique.mockResolvedValue(purchase);

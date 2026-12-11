@@ -257,7 +257,10 @@ export class IdentityController {
   }
 
   private isProduction(): boolean {
-    return this.config.get<string>('app.nodeEnv') === 'production';
+    return (
+      this.config.get<string>('app.nodeEnv') === 'production' ||
+      this.config.get<boolean>('auth.cookieSecure') === true
+    );
   }
 
   private cookieSameSite(): 'lax' | 'strict' | 'none' {

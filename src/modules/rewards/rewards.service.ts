@@ -1,3 +1,4 @@
+import { addCalendarMonths } from '../subscriptions/subscription-ticket.utils';
 import {
   BadRequestException,
   ForbiddenException,
@@ -102,15 +103,19 @@ export class RewardsService {
   async redeemFreeMonth(userId: string) {
     await this.assertProducer(userId);
     const account = await this.ensureAccount(userId);
-    const subscription = await this.subscriptions.ensureForProducer(userId);
-    const now = new Date();
-    const baseDate =
-      subscription.freeAccessEndsAt && subscription.freeAccessEndsAt > now
-        ? subscription.freeAccessEndsAt
-        : now;
-    const freeAccessEndsAt = new Date(baseDate);
-    freeAccessEndsAt.setMonth(freeAccessEndsAt.getMonth() + 1);
-    await this.prisma.$transaction(async (tx) => {
+    await this.subscriptions.ensureForProducer(userId);
+    const freeAccessEndsAt = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}))::text`;
+      const subscription = await tx.producerSubscription.findUniqueOrThrow({ where: { userId } });
+      const now = new Date();
+      const baseDate = new Date(
+        Math.max(
+          now.getTime(),
+          subscription.freeAccessEndsAt?.getTime() ?? 0,
+          subscription.currentPeriodEndsAt?.getTime() ?? 0,
+        ),
+      );
+      const freeAccessEndsAt = addCalendarMonths(baseDate, 1);
       const updated = await tx.rewardAccount.updateMany({
         where: { id: account.id, pointsBalance: { gte: FREE_MONTH_POINTS } },
         data: { pointsBalance: { decrement: FREE_MONTH_POINTS } },
@@ -131,6 +136,7 @@ export class RewardsService {
           description: 'Canje de un mes gratis de suscripción',
         },
       });
+      return freeAccessEndsAt;
     });
     return {
       freeAccessEndsAt: freeAccessEndsAt.toISOString(),

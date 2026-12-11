@@ -53,6 +53,7 @@ export function isProducerSubscriptionActive(
 
 @Injectable()
 export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
+  private remindersRunning = false;
   private inactivityTimer?: ReturnType<typeof setInterval>;
   constructor(
     private readonly prisma: PrismaService,
@@ -74,59 +75,72 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
   }
 
   async processInactivityReminders(now = new Date()) {
-    const subscriptions = await this.prisma.producerSubscription.findMany({
-      where: {
-        user: { role: UserRole.PRODUCER, isActive: true },
-        OR: [{ status: ProducerSubscriptionStatus.TRIAL }, { freeAccessEndsAt: { gt: now } }],
-      },
-      include: { user: { select: { id: true, email: true, displayName: true } } },
-    });
-    for (const subscription of subscriptions) {
-      const lastBeat = await this.prisma.beat.findFirst({
+    if (this.remindersRunning) return;
+    this.remindersRunning = true;
+    try {
+      const subscriptions = await this.prisma.producerSubscription.findMany({
         where: {
-          ownerId: subscription.userId,
-          status: 'PUBLISHED',
-          OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }],
+          user: { role: UserRole.PRODUCER, isActive: true },
+          OR: [{ status: ProducerSubscriptionStatus.TRIAL }, { freeAccessEndsAt: { gt: now } }],
         },
-        orderBy: { updatedAt: 'desc' },
-        select: { updatedAt: true },
+        include: { user: { select: { id: true, email: true, displayName: true } } },
       });
-      const activityAt =
-        lastBeat?.updatedAt ?? subscription.currentPeriodStartedAt ?? subscription.trialStartedAt;
-      const days = Math.floor((now.getTime() - activityAt.getTime()) / 86_400_000);
-      if (days >= 30) {
+      for (const subscription of subscriptions) {
+        const lastBeat = await this.prisma.beat.findFirst({
+          where: {
+            ownerId: subscription.userId,
+            status: 'PUBLISHED',
+            OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }],
+          },
+          orderBy: { updatedAt: 'desc' },
+          select: { updatedAt: true },
+        });
+        const activityAt =
+          lastBeat?.updatedAt ?? subscription.currentPeriodStartedAt ?? subscription.trialStartedAt;
+        const days = Math.floor((now.getTime() - activityAt.getTime()) / 86_400_000);
+        if (days >= 30) {
+          await this.prisma.producerSubscription.update({
+            where: { id: subscription.id },
+            data: {
+              status:
+                subscription.currentPeriodEndsAt &&
+                subscription.currentPeriodEndsAt > now &&
+                subscription.lastPaymentStatus !== 'free_ticket'
+                  ? ProducerSubscriptionStatus.ACTIVE
+                  : ProducerSubscriptionStatus.EXPIRED,
+              freeAccessEndsAt: null,
+              lastInactivityReminderAt: now,
+            },
+          });
+          continue;
+        }
+        if (
+          days < 20 ||
+          (subscription.lastInactivityReminderAt &&
+            now.getTime() - subscription.lastInactivityReminderAt.getTime() < 2 * 86_400_000)
+        )
+          continue;
+        const daysLeft = 30 - days;
+        await this.notifications.create({
+          userId: subscription.userId,
+          type: 'PRODUCER_INACTIVITY',
+          title: 'Publicá un beat para conservar tu acceso gratis',
+          message: `Hace ${days} días que no publicás. Te quedan ${daysLeft} días para publicar un beat y conservar el beneficio gratuito.`,
+        });
+        await this.identity.sendProducerInactivityEmail(
+          subscription.user.email,
+          subscription.user.displayName,
+          daysLeft,
+        );
         await this.prisma.producerSubscription.update({
           where: { id: subscription.id },
-          data: {
-            status: ProducerSubscriptionStatus.EXPIRED,
-            freeAccessEndsAt: null,
-            lastInactivityReminderAt: now,
-          },
+          data: { lastInactivityReminderAt: now },
         });
-        continue;
       }
-      if (
-        days < 20 ||
-        (subscription.lastInactivityReminderAt &&
-          now.getTime() - subscription.lastInactivityReminderAt.getTime() < 2 * 86_400_000)
-      )
-        continue;
-      const daysLeft = 30 - days;
-      await this.notifications.create({
-        userId: subscription.userId,
-        type: 'PRODUCER_INACTIVITY',
-        title: 'Publicá un beat para conservar tu acceso gratis',
-        message: `Hace ${days} días que no publicás. Te quedan ${daysLeft} días para publicar un beat y conservar el beneficio gratuito.`,
-      });
-      await this.identity.sendProducerInactivityEmail(
-        subscription.user.email,
-        subscription.user.displayName,
-        daysLeft,
-      );
-      await this.prisma.producerSubscription.update({
-        where: { id: subscription.id },
-        data: { lastInactivityReminderAt: now },
-      });
+    } catch (error) {
+      console.error('Producer inactivity processing failed; the next run will retry.', error);
+    } finally {
+      this.remindersRunning = false;
     }
   }
 
@@ -395,29 +409,52 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
     providerStatus: string,
     raw: unknown,
   ) {
-    const startedAt = new Date();
-    const endsAt = new Date(startedAt);
-    const subscription = await this.prisma.producerSubscription.findUniqueOrThrow({
-      where: { userId },
-      select: {
-        plan: true,
-        pendingPlan: true,
-        status: true,
-        currentPeriodStartedAt: true,
-        monthlyPriceCents: true,
-        currency: true,
-      },
-    });
-    endsAt.setMonth(endsAt.getMonth() + 1);
-    const plan = subscription.pendingPlan ?? subscription.plan;
-    const kind =
-      subscription.status === ProducerSubscriptionStatus.TRIAL
-        ? ProducerSubscriptionPaymentKind.TRIAL_CONVERSION
-        : subscription.currentPeriodStartedAt
-          ? ProducerSubscriptionPaymentKind.RENEWAL
-          : ProducerSubscriptionPaymentKind.PAYMENT;
     return this.prisma.$transaction(async (transaction) => {
-      const updated = await transaction.producerSubscription.update({
+      // Serialize renewals for the same account, including concurrent webhook retries.
+      await transaction.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}))::text`;
+      const subscription = await transaction.producerSubscription.findUniqueOrThrow({
+        where: { userId },
+      });
+      const previous = await transaction.producerSubscriptionPayment.findUnique({
+        where: { providerPaymentId },
+      });
+      if (previous) {
+        if (previous.userId !== userId)
+          throw new BadRequestException('El pago pertenece a otra cuenta.');
+        return subscription;
+      }
+      const startedAt = new Date();
+      const base = new Date(
+        Math.max(
+          startedAt.getTime(),
+          subscription.currentPeriodEndsAt?.getTime() ?? 0,
+          subscription.freeAccessEndsAt?.getTime() ?? 0,
+        ),
+      );
+      const endsAt = addCalendarMonths(base, 1);
+      const plan = subscription.pendingPlan ?? subscription.plan;
+      const kind =
+        subscription.status === ProducerSubscriptionStatus.TRIAL
+          ? ProducerSubscriptionPaymentKind.TRIAL_CONVERSION
+          : subscription.currentPeriodStartedAt
+            ? ProducerSubscriptionPaymentKind.RENEWAL
+            : ProducerSubscriptionPaymentKind.PAYMENT;
+      const claimed = await transaction.producerSubscriptionPayment.createMany({
+        data: [
+          {
+            userId,
+            providerPaymentId,
+            plan,
+            amountCents: subscription.monthlyPriceCents,
+            currency: subscription.currency,
+            kind,
+            createdAt: startedAt,
+          },
+        ],
+        skipDuplicates: true,
+      });
+      if (claimed.count !== 1) return subscription;
+      return transaction.producerSubscription.update({
         where: { userId },
         data: {
           status: ProducerSubscriptionStatus.ACTIVE,
@@ -434,21 +471,6 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
           lastPaymentRaw: raw as object,
         },
       });
-      await transaction.producerSubscriptionPayment.createMany({
-        data: [
-          {
-            userId,
-            providerPaymentId,
-            plan,
-            amountCents: subscription.monthlyPriceCents,
-            currency: subscription.currency,
-            kind,
-            createdAt: startedAt,
-          },
-        ],
-        skipDuplicates: true,
-      });
-      return updated;
     });
   }
 

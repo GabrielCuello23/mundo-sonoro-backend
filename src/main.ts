@@ -24,7 +24,7 @@ async function bootstrap(): Promise<void> {
     ?.toLowerCase()
     .replace(/^https?:\/\//, '')
     .replace(/\/$/, '');
-  app.set('trust proxy', configService.get<boolean>('app.trustProxy') === true);
+  app.set('trust proxy', configService.get<string[] | false>('app.trustProxy') ?? false);
 
   app.use(httpMetrics);
   app.use(helmet({ referrerPolicy: { policy: 'no-referrer' } }));

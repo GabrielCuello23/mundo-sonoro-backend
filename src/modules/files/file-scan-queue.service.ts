@@ -19,6 +19,13 @@ export class FileScanQueueService implements OnModuleDestroy {
 
   async enqueue(assetId: string): Promise<void> {
     const queue = this.getQueue();
+    const existing = await queue.getJob(`file-scan-${assetId}`);
+    if (existing) {
+      const state = await existing.getState();
+      if (state === 'failed') await existing.retry();
+      if (state !== 'completed') return;
+      await existing.remove();
+    }
     await queue.add(
       'scan-file',
       { assetId },
