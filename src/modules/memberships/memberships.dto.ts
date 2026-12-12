@@ -1,4 +1,5 @@
 import { MembershipContentType } from '@prisma/client';
+import { PartialType } from '@nestjs/mapped-types';
 import { Type } from 'class-transformer';
 import {
   IsBoolean,
@@ -50,7 +51,7 @@ export class CreateMembershipPlanDto {
   active?: boolean;
 }
 
-export class UpdateMembershipPlanDto extends CreateMembershipPlanDto {}
+export class UpdateMembershipPlanDto extends PartialType(CreateMembershipPlanDto) {}
 
 export class CreateMembershipContentDto {
   @IsString()
@@ -81,4 +82,4 @@ export class CreateMembershipContentDto {
   publishedAt?: Date;
 }
 
-export class UpdateMembershipContentDto extends CreateMembershipContentDto {}
+export class UpdateMembershipContentDto extends PartialType(CreateMembershipContentDto) {}
