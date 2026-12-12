@@ -11,6 +11,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import {
   AuthProvider,
+  LaunchWaitlistRole,
   LegalDocumentType,
   ProducerPlan,
   ProducerSubscriptionStatus,
@@ -81,6 +82,7 @@ const LEGAL_DOCUMENT_VERSIONS = {
   terms: '2026-12-02',
   privacy: '2026-12-02',
 } as const;
+const BETA_ACCOUNT_LIMIT = 500;
 
 @Injectable()
 export class IdentityService {
@@ -121,95 +123,128 @@ export class IdentityService {
       );
     }
     const username = await this.uniqueUsername(dto.displayName, email);
-    const user = await this.prisma.$transaction(async (transaction) => {
-      const createdUser = await transaction.user.create({
-        data: {
-          email,
-          username,
-          displayName: dto.displayName.trim(),
-          role: nextRole,
-          referralCode: nextRole === UserRole.PRODUCER ? createReferralCode() : undefined,
-          musicPreferences: this.normalizeMusicPreferences(dto.musicPreferences ?? []),
-          surpriseMe: dto.surpriseMe ?? false,
-          emailVerifiedAt: null,
-          identities: {
-            create: {
-              provider: AuthProvider.PASSWORD,
-              providerAccountId: email,
-              providerEmail: email,
-              passwordHash,
-            },
-          },
-        },
-      });
-
-      if (createdUser.role === UserRole.PRODUCER) {
-        const startedAt = new Date();
-        const trialEndsAt = new Date(startedAt.getTime() + 7 * 24 * 60 * 60 * 1000);
-        const ticket = ticketCode
-          ? await transaction.producerSubscriptionTicket.findUnique({
-              where: { code: ticketCode },
-            })
-          : null;
-        if (ticketCode && !ticket) {
-          throw new BadRequestException('El código no existe o no es válido.');
+    let waitlistAccessEndsAt: Date | null = null;
+    const user = await this.prisma.$transaction(
+      async (transaction) => {
+        const accountCount = await transaction.user.count({
+          where: { role: { in: [UserRole.BUYER, UserRole.PRODUCER] } },
+        });
+        if (accountCount >= BETA_ACCOUNT_LIMIT) {
+          throw new BadRequestException('La beta está llena. Alcanzamos el límite de 500 cuentas.');
         }
-        if (ticket?.usedAt) throw new BadRequestException('Este código ya fue utilizado.');
-        const freeAccessEndsAt = ticket
-          ? addCalendarMonths(startedAt, ticket.accessDurationMonths)
-          : null;
-        const subscription = await transaction.producerSubscription.create({
+        const waitlistEntry = await transaction.launchWaitlistEntry.findUnique({
+          where: { email },
+          select: { role: true },
+        });
+        const waitlistFreeMonths = waitlistEntry?.role === LaunchWaitlistRole.PRODUCER ? 6 : null;
+        const createdUser = await transaction.user.create({
           data: {
-            userId: createdUser.id,
-            status: ticket ? ProducerSubscriptionStatus.ACTIVE : ProducerSubscriptionStatus.TRIAL,
-            plan: ticket?.plan ?? ProducerPlan.MONTHLY,
-            trialStartedAt: startedAt,
-            trialEndsAt: ticket ? startedAt : trialEndsAt,
-            freeAccessEndsAt: freeAccessEndsAt ?? undefined,
-            currentPeriodStartedAt: ticket ? startedAt : undefined,
-            currentPeriodEndsAt: freeAccessEndsAt ?? undefined,
-            monthlyPriceCents: 100,
-            currency: 'ARS',
-            lastPaymentStatus: ticket ? 'free_ticket' : undefined,
-            lastPaymentAt: ticket ? startedAt : undefined,
-            lastPaymentRaw: ticket ? { source: 'registration_ticket' } : undefined,
+            email,
+            username,
+            displayName: dto.displayName.trim(),
+            role: nextRole,
+            referralCode: nextRole === UserRole.PRODUCER ? createReferralCode() : undefined,
+            musicPreferences: this.normalizeMusicPreferences(dto.musicPreferences ?? []),
+            surpriseMe: dto.surpriseMe ?? false,
+            emailVerifiedAt: null,
+            identities: {
+              create: {
+                provider: AuthProvider.PASSWORD,
+                providerAccountId: email,
+                providerEmail: email,
+                passwordHash,
+              },
+            },
           },
         });
 
-        if (ticket) {
-          const claimed = await transaction.producerSubscriptionTicket.updateMany({
-            where: { id: ticket.id, usedAt: null },
-            data: { usedAt: startedAt, usedById: createdUser.id },
+        if (createdUser.role === UserRole.PRODUCER) {
+          const startedAt = new Date();
+          const trialEndsAt = new Date(startedAt.getTime() + 7 * 24 * 60 * 60 * 1000);
+          const ticket = ticketCode
+            ? await transaction.producerSubscriptionTicket.findUnique({
+                where: { code: ticketCode },
+              })
+            : null;
+          if (ticketCode && !ticket) {
+            throw new BadRequestException('El código no existe o no es válido.');
+          }
+          if (ticket?.usedAt) throw new BadRequestException('Este código ya fue utilizado.');
+          const freeAccessEndsAt = ticket
+            ? addCalendarMonths(startedAt, ticket.accessDurationMonths)
+            : waitlistFreeMonths
+              ? addCalendarMonths(startedAt, waitlistFreeMonths)
+              : null;
+          if (waitlistFreeMonths && !ticket) waitlistAccessEndsAt = freeAccessEndsAt;
+          const subscription = await transaction.producerSubscription.create({
+            data: {
+              userId: createdUser.id,
+              status:
+                ticket || waitlistFreeMonths
+                  ? ProducerSubscriptionStatus.ACTIVE
+                  : ProducerSubscriptionStatus.TRIAL,
+              plan: ticket?.plan ?? ProducerPlan.MONTHLY,
+              trialStartedAt: startedAt,
+              trialEndsAt: ticket || waitlistFreeMonths ? startedAt : trialEndsAt,
+              freeAccessEndsAt: freeAccessEndsAt ?? undefined,
+              currentPeriodStartedAt: ticket || waitlistFreeMonths ? startedAt : undefined,
+              currentPeriodEndsAt: freeAccessEndsAt ?? undefined,
+              monthlyPriceCents: 100,
+              currency: 'ARS',
+              lastPaymentStatus: ticket
+                ? 'free_ticket'
+                : waitlistFreeMonths
+                  ? 'free_waitlist'
+                  : undefined,
+              lastPaymentAt: ticket || waitlistFreeMonths ? startedAt : undefined,
+              lastPaymentRaw: ticket
+                ? { source: 'registration_ticket' }
+                : waitlistFreeMonths
+                  ? { source: 'launch_waitlist' }
+                  : undefined,
+            },
           });
-          if (claimed.count !== 1) throw new BadRequestException('Este código ya fue utilizado.');
-          await transaction.producerSubscription.update({
-            where: { id: subscription.id },
-            data: { lastPaymentRaw: { source: 'registration_ticket', ticketId: ticket.id } },
-          });
+
+          if (ticket) {
+            const claimed = await transaction.producerSubscriptionTicket.updateMany({
+              where: { id: ticket.id, usedAt: null },
+              data: { usedAt: startedAt, usedById: createdUser.id },
+            });
+            if (claimed.count !== 1) throw new BadRequestException('Este código ya fue utilizado.');
+            await transaction.producerSubscription.update({
+              where: { id: subscription.id },
+              data: { lastPaymentRaw: { source: 'registration_ticket', ticketId: ticket.id } },
+            });
+          }
         }
-      }
 
-      await transaction.legalConsent.createMany({
-        data: [
-          {
-            userId: createdUser.id,
-            document: LegalDocumentType.TERMS,
-            version: LEGAL_DOCUMENT_VERSIONS.terms,
-            ipAddress: context?.ipAddress,
-            userAgent: context?.userAgent,
-          },
-          {
-            userId: createdUser.id,
-            document: LegalDocumentType.PRIVACY,
-            version: LEGAL_DOCUMENT_VERSIONS.privacy,
-            ipAddress: context?.ipAddress,
-            userAgent: context?.userAgent,
-          },
-        ],
-      });
+        await transaction.legalConsent.createMany({
+          data: [
+            {
+              userId: createdUser.id,
+              document: LegalDocumentType.TERMS,
+              version: LEGAL_DOCUMENT_VERSIONS.terms,
+              ipAddress: context?.ipAddress,
+              userAgent: context?.userAgent,
+            },
+            {
+              userId: createdUser.id,
+              document: LegalDocumentType.PRIVACY,
+              version: LEGAL_DOCUMENT_VERSIONS.privacy,
+              ipAddress: context?.ipAddress,
+              userAgent: context?.userAgent,
+            },
+          ],
+        });
 
-      return createdUser;
-    });
+        return createdUser;
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
+
+    if (waitlistAccessEndsAt) {
+      void this.sendFreeAccessGrantedEmail(user.email, user.displayName, 6, waitlistAccessEndsAt);
+    }
 
     return this.withSession(user, 'register', context);
   }
@@ -473,43 +508,84 @@ export class IdentityService {
     if (consumed.count !== 1) throw new UnauthorizedException('El código es inválido o expiró');
     if (!user) {
       const username = await this.uniqueUsername(email.split('@')[0], email);
-      user = await this.prisma.$transaction(async (transaction) => {
-        const created = await transaction.user.create({
-          data: {
-            email,
-            username,
-            displayName: email.split('@')[0],
-            emailVerifiedAt: new Date(),
-            identities: {
-              create: {
-                provider: AuthProvider.EMAIL_CODE,
-                providerAccountId: email,
-                providerEmail: email,
-                lastLoginAt: new Date(),
+      user = await this.prisma.$transaction(
+        async (transaction) => {
+          const accountCount = await transaction.user.count({
+            where: { role: { in: [UserRole.BUYER, UserRole.PRODUCER] } },
+          });
+          if (accountCount >= BETA_ACCOUNT_LIMIT) {
+            throw new BadRequestException(
+              'La beta está llena. Alcanzamos el límite de 500 cuentas.',
+            );
+          }
+          const waitlistEntry = await transaction.launchWaitlistEntry.findUnique({
+            where: { email },
+            select: { role: true },
+          });
+          const role =
+            waitlistEntry?.role === LaunchWaitlistRole.PRODUCER
+              ? UserRole.PRODUCER
+              : UserRole.BUYER;
+          const created = await transaction.user.create({
+            data: {
+              email,
+              username,
+              displayName: email.split('@')[0],
+              role,
+              emailVerifiedAt: new Date(),
+              identities: {
+                create: {
+                  provider: AuthProvider.EMAIL_CODE,
+                  providerAccountId: email,
+                  providerEmail: email,
+                  lastLoginAt: new Date(),
+                },
               },
             },
-          },
-        });
-        await transaction.legalConsent.createMany({
-          data: [
-            {
-              userId: created.id,
-              document: LegalDocumentType.TERMS,
-              version: LEGAL_DOCUMENT_VERSIONS.terms,
-              ipAddress: context?.ipAddress,
-              userAgent: context?.userAgent,
-            },
-            {
-              userId: created.id,
-              document: LegalDocumentType.PRIVACY,
-              version: LEGAL_DOCUMENT_VERSIONS.privacy,
-              ipAddress: context?.ipAddress,
-              userAgent: context?.userAgent,
-            },
-          ],
-        });
-        return created;
-      });
+          });
+          if (role === UserRole.PRODUCER) {
+            const startedAt = new Date();
+            const freeAccessEndsAt = addCalendarMonths(startedAt, 6);
+            await transaction.producerSubscription.create({
+              data: {
+                userId: created.id,
+                status: ProducerSubscriptionStatus.ACTIVE,
+                plan: ProducerPlan.MONTHLY,
+                trialStartedAt: startedAt,
+                trialEndsAt: startedAt,
+                freeAccessEndsAt,
+                currentPeriodStartedAt: startedAt,
+                currentPeriodEndsAt: freeAccessEndsAt,
+                monthlyPriceCents: 100,
+                currency: 'ARS',
+                lastPaymentStatus: 'free_waitlist',
+                lastPaymentAt: startedAt,
+                lastPaymentRaw: { source: 'launch_waitlist' },
+              },
+            });
+          }
+          await transaction.legalConsent.createMany({
+            data: [
+              {
+                userId: created.id,
+                document: LegalDocumentType.TERMS,
+                version: LEGAL_DOCUMENT_VERSIONS.terms,
+                ipAddress: context?.ipAddress,
+                userAgent: context?.userAgent,
+              },
+              {
+                userId: created.id,
+                document: LegalDocumentType.PRIVACY,
+                version: LEGAL_DOCUMENT_VERSIONS.privacy,
+                ipAddress: context?.ipAddress,
+                userAgent: context?.userAgent,
+              },
+            ],
+          });
+          return created;
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      );
     } else {
       user = await this.prisma.user.update({
         where: { id: user.id },

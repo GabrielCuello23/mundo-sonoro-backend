@@ -277,6 +277,11 @@ enum ProducerProspectStatus {
   NO_RESPONSE
 }
 
+enum LaunchWaitlistRole {
+  BUYER
+  PRODUCER
+}
+
 model User {
   id                           String                         @id @default(uuid()) @db.Uuid
   email                        String                         @unique @db.VarChar(320)
@@ -350,6 +355,27 @@ model User {
 
   @@index([role])
   @@map("users")
+}
+
+model LaunchWaitlistEntry {
+  id           String            @id @default(uuid()) @db.Uuid
+  email        String            @unique @db.VarChar(320)
+  role         LaunchWaitlistRole
+  notifiedAt   DateTime?
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  @@index([role, createdAt])
+  @@index([createdAt])
+  @@map("launch_waitlist_entries")
+}
+
+model PlatformLaunchSettings {
+  id        String   @id @default("global") @db.VarChar(32)
+  launchAt  DateTime
+  updatedAt DateTime @updatedAt
+
+  @@map("platform_launch_settings")
 }
 
 model ProducerProspect {

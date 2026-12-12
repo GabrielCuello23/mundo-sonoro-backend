@@ -31,6 +31,7 @@ import { RetentionCleanupService } from './common/services/retention-cleanup.ser
 import { MembershipsModule } from './modules/memberships/memberships.module';
 import { AssistantModule } from './modules/assistant/assistant.module';
 import { LandingRecommendationsModule } from './modules/landing-recommendations/landing-recommendations.module';
+import { LaunchModule } from './modules/launch/launch.module';
 
 @Module({
   imports: [
@@ -62,6 +63,7 @@ import { LandingRecommendationsModule } from './modules/landing-recommendations/
     MembershipsModule,
     AssistantModule,
     LandingRecommendationsModule,
+    LaunchModule,
   ],
   providers: [
     RedisRateLimitService,

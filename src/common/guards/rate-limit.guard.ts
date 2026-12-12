@@ -44,6 +44,8 @@ export class RateLimitGuard implements CanActivate {
       return { name: 'assistant', limit: 15, windowSeconds: 60 };
     if (method === 'POST' && path.endsWith('/auth/register'))
       return { name: 'auth-register', limit: 10, windowSeconds: 900 };
+    if (method === 'POST' && path.endsWith('/launch/waitlist'))
+      return { name: 'launch-waitlist', limit: 20, windowSeconds: 3600 };
     if (method === 'POST' && path.includes('/auth/login/'))
       return { name: 'auth-login', limit: 30, windowSeconds: 900 };
     if (method === 'POST' && path.includes('/public/catalog/beats/') && path.endsWith('/events'))

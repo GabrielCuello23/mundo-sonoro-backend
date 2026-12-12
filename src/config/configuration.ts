@@ -54,6 +54,9 @@ export default () => ({
     resendApiKey: process.env.RESEND_API_KEY,
     from: process.env.EMAIL_FROM ?? 'Mundo Sonoro <onboarding@resend.dev>',
   },
+  launch: {
+    at: process.env.PLATFORM_LAUNCH_AT,
+  },
   operations: { alertEmail: process.env.OPS_ALERT_EMAIL },
   r2: {
     endpoint: process.env.R2_ENDPOINT,
