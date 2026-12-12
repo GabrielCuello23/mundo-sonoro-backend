@@ -5,10 +5,12 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { LaunchWaitlistRole, Prisma } from '@prisma/client';
+import { LaunchWaitlistRole, Prisma, ProducerPlan } from '@prisma/client';
+import { randomInt } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service';
 import { JoinLaunchWaitlistDto } from './dto/join-launch-waitlist.dto';
 import { SendLaunchAnnouncementDto } from './dto/send-launch-announcement.dto';
+import { createLaunchWaitlistConfirmationEmail } from './email-templates/launch-waitlist-confirmation-email';
 
 const DEFAULT_BETA_LIMIT = 500;
 
@@ -37,17 +39,109 @@ export class LaunchService {
 
   async joinWaitlist(dto: JoinLaunchWaitlistDto) {
     const email = dto.email.trim().toLowerCase();
-    const existing = await this.prisma.launchWaitlistEntry.findUnique({
-      where: { email },
-      select: { id: true },
-    });
-    const entry = await this.prisma.launchWaitlistEntry.upsert({
-      where: { email },
-      update: { role: dto.role },
-      create: { email, role: dto.role },
-      select: { id: true, email: true, role: true, createdAt: true },
-    });
-    return { ok: true, alreadyRegistered: Boolean(existing), role: entry.role };
+    const result = await this.prisma.$transaction(
+      async (transaction) => {
+        const existing = await transaction.launchWaitlistEntry.findUnique({
+          where: { email },
+          select: { id: true, benefitCode: true },
+        });
+        let benefitCode = existing?.benefitCode ?? null;
+        if (dto.role === 'PRODUCER' && benefitCode) {
+          const ticket = await transaction.producerSubscriptionTicket.findUnique({
+            where: { code: benefitCode },
+            select: { id: true },
+          });
+          if (!ticket) benefitCode = null;
+        }
+        if (dto.role === 'PRODUCER' && !benefitCode) {
+          benefitCode = await this.createWaitlistBenefitCode(transaction);
+        }
+        const entry = await transaction.launchWaitlistEntry.upsert({
+          where: { email },
+          update: { role: dto.role, benefitCode },
+          create: { email, role: dto.role, benefitCode },
+          select: { id: true, email: true, role: true, createdAt: true },
+        });
+        return { entry, alreadyRegistered: Boolean(existing), benefitCode };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
+    const settings = await this.getSettings();
+    const emailSent = await this.sendWaitlistConfirmationEmail(
+      email,
+      result.entry.role,
+      result.benefitCode,
+      settings.launchAt,
+      dto.language ?? 'es',
+    );
+    return {
+      ok: true,
+      alreadyRegistered: result.alreadyRegistered,
+      role: result.entry.role,
+      emailSent,
+    };
+  }
+
+  private async createWaitlistBenefitCode(transaction: Prisma.TransactionClient): Promise<string> {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const code = randomInt(100_000_000, 1_000_000_000).toString();
+      try {
+        await transaction.producerSubscriptionTicket.create({
+          data: { code, plan: ProducerPlan.MONTHLY, accessDurationMonths: 6 },
+        });
+        return code;
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002')
+          continue;
+        throw error;
+      }
+    }
+    throw new BadRequestException('No se pudo generar el código de beneficio.');
+  }
+
+  private async sendWaitlistConfirmationEmail(
+    email: string,
+    role: LaunchWaitlistRole,
+    benefitCode: string | null,
+    launchAt: Date,
+    language: 'es' | 'en' | 'pt' | 'it' | 'de' | 'fr',
+  ): Promise<boolean> {
+    const apiKey = this.config.get<string>('email.resendApiKey');
+    if (!apiKey) {
+      this.logger.warn(
+        'No se envió la confirmación de waitlist porque Resend no está configurado.',
+      );
+      return false;
+    }
+    try {
+      const response = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...createLaunchWaitlistConfirmationEmail({
+            language,
+            role,
+            benefitCode,
+            launchAt,
+          }),
+          from: this.config.getOrThrow<string>('email.from'),
+          to: [email],
+        }),
+      });
+      if (!response.ok) {
+        this.logger.warn(
+          `Resend rechazó la confirmación de waitlist para ${email}: ${response.status}`,
+        );
+        return false;
+      }
+      return true;
+    } catch (error) {
+      this.logger.error(
+        'No se pudo enviar la confirmación de waitlist.',
+        error instanceof Error ? error.stack : undefined,
+      );
+      return false;
+    }
   }
 
   async getSettings() {

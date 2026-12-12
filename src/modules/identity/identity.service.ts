@@ -134,9 +134,18 @@ export class IdentityService {
         }
         const waitlistEntry = await transaction.launchWaitlistEntry.findUnique({
           where: { email },
-          select: { role: true },
+          select: { role: true, benefitCode: true },
         });
-        const waitlistFreeMonths = waitlistEntry?.role === LaunchWaitlistRole.PRODUCER ? 6 : null;
+        if (ticketCode && waitlistEntry?.benefitCode && ticketCode !== waitlistEntry.benefitCode) {
+          throw new BadRequestException('El código no corresponde al email de la lista de espera.');
+        }
+        // New waitlist producers receive a one-time ticket by email. The fallback
+        // keeps the original benefit for entries created before ticket issuance
+        // was introduced, when no code is stored yet.
+        const waitlistFreeMonths =
+          waitlistEntry?.role === LaunchWaitlistRole.PRODUCER && !waitlistEntry.benefitCode
+            ? 6
+            : null;
         const createdUser = await transaction.user.create({
           data: {
             email,

@@ -1,4 +1,4 @@
-import { IsEmail, IsIn } from 'class-validator';
+import { IsEmail, IsIn, IsOptional } from 'class-validator';
 
 export class JoinLaunchWaitlistDto {
   @IsEmail()
@@ -6,4 +6,8 @@ export class JoinLaunchWaitlistDto {
 
   @IsIn(['BUYER', 'PRODUCER'])
   role!: 'BUYER' | 'PRODUCER';
+
+  @IsOptional()
+  @IsIn(['es', 'en', 'pt', 'it', 'de', 'fr'])
+  language?: 'es' | 'en' | 'pt' | 'it' | 'de' | 'fr';
 }
