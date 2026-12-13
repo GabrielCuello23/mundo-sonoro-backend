@@ -108,6 +108,7 @@ export class YoutubeBeatDiscoveryService {
     apiKey: string,
   ) {
     try {
+      const resultLimit = Math.min(input.maxResults, 10);
       const query = /\bbeats?\b/i.test(input.beatType) ? input.beatType : `${input.beatType} beat`;
       const search = await this.request<{ items?: YoutubeVideo[] }>(
         'search',
@@ -118,7 +119,7 @@ export class YoutubeBeatDiscoveryService {
           q: query,
           publishedAfter: from.toISOString(),
           publishedBefore: until.toISOString(),
-          maxResults: String(input.maxResults),
+          maxResults: String(resultLimit),
         },
         apiKey,
       );
@@ -132,7 +133,13 @@ export class YoutubeBeatDiscoveryService {
             })
             .map((video) => [video.id.videoId!, video]),
         ).values(),
-      ].slice(0, input.maxResults);
+      ]
+        .sort(
+          (left, right) =>
+            new Date(right.snippet.publishedAt).getTime() -
+            new Date(left.snippet.publishedAt).getTime(),
+        )
+        .slice(0, resultLimit);
       const channelIds = [...new Set(videos.map((video) => video.snippet.channelId))];
       const channels = channelIds.length
         ? ((

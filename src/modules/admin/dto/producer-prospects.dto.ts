@@ -71,6 +71,6 @@ export class DiscoverYoutubeBeatsDto {
 
   @IsInt()
   @Min(1)
-  @Max(50)
-  maxResults: number = 25;
+  @Max(10)
+  maxResults: number = 10;
 }

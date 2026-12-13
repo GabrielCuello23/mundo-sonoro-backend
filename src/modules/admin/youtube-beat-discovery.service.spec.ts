@@ -16,7 +16,7 @@ const input = {
   beatType: 'boom bap',
   dateFrom: '2026-11-01',
   dateTo: '2026-11-30',
-  maxResults: 25,
+  maxResults: 10,
 };
 const video = {
   id: { videoId: 'abcdefghijk' },

@@ -47,6 +47,7 @@ export class ProducerProspectsService {
       videos: {
         ...(videoFilter ? { where: videoFilter } : {}),
         orderBy: [{ publishedAt: 'desc' as const }, { createdAt: 'desc' as const }],
+        take: 10,
       },
     };
     const skip = (page - 1) * pageSize;
@@ -131,7 +132,12 @@ export class ProducerProspectsService {
     return this.prisma.producerProspect.update({
       where: { id },
       data: { status, statusChangedAt: new Date() },
-      include: { videos: { orderBy: { createdAt: 'desc' } } },
+      include: {
+        videos: {
+          orderBy: [{ publishedAt: 'desc' }, { createdAt: 'desc' }],
+          take: 10,
+        },
+      },
     });
   }
 }
