@@ -21,8 +21,8 @@ export class ListUsersDto {
   pageSize = 10;
 
   @IsOptional()
-  @IsIn(['all', 'paid', 'code', 'unpaid'])
-  paymentSource: 'all' | 'paid' | 'code' | 'unpaid' = 'all';
+  @IsIn(['all', 'paid', 'code', 'free', 'unpaid'])
+  paymentSource: 'all' | 'paid' | 'code' | 'free' | 'unpaid' = 'all';
 
   @IsOptional()
   @IsIn(['all', 'verified', 'unverified'])

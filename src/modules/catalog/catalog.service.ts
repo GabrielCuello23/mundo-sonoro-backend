@@ -262,6 +262,7 @@ export class CatalogService {
       { status: BeatStatus.PUBLISHED },
       { OR: [{ scheduledAt: null }, { scheduledAt: { lte: now } }] },
       { owner: { isActive: true, role: 'PRODUCER' } },
+      { audioAsset: { status: FileAssetStatus.READY } },
     ];
     if (query.ownerId) conditions.push({ ownerId: query.ownerId });
     if (query.verifiedOnly === 'true')
@@ -399,6 +400,10 @@ export class CatalogService {
           COALESCE(array_agg(DISTINCT b."musicalKey") FILTER (WHERE b."musicalKey" IS NOT NULL), '{}') AS keys
         FROM beats b JOIN users u ON u.id = b."ownerId"
         WHERE b.status = 'PUBLISHED' AND u."isActive" = true AND u.role = 'PRODUCER'
+          AND EXISTS (
+            SELECT 1 FROM file_assets audio
+            WHERE audio.id = b."audioAssetId" AND audio.status = 'READY'
+          )
           AND (b."scheduledAt" IS NULL OR b."scheduledAt" <= ${new Date()})
           ${ownerId ? Prisma.sql`AND b."ownerId" = ${ownerId}::uuid` : Prisma.empty}`;
         return rows[0];
@@ -413,6 +418,7 @@ export class CatalogService {
         status: BeatStatus.PUBLISHED,
         OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
         owner: { isActive: true, role: 'PRODUCER' },
+        audioAsset: { status: FileAssetStatus.READY },
       },
       include: {
         owner: {
@@ -451,6 +457,7 @@ export class CatalogService {
           some: {
             status: BeatStatus.PUBLISHED,
             OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
+            audioAsset: { status: FileAssetStatus.READY },
           },
         },
       },
@@ -503,6 +510,7 @@ export class CatalogService {
       ownerId: producer.id,
       status: BeatStatus.PUBLISHED,
       OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
+      audioAsset: { status: FileAssetStatus.READY },
     };
     const [total, items] = await Promise.all([
       this.prisma.beat.count({ where }),
@@ -639,7 +647,14 @@ export class CatalogService {
           active: true,
           OR: [{ startsAt: null }, { startsAt: { lte: new Date() } }],
           AND: [{ OR: [{ expiresAt: null }, { expiresAt: { gte: new Date() } }] }],
-          items: { every: { beat: { status: BeatStatus.PUBLISHED } } },
+          items: {
+            every: {
+              beat: {
+                status: BeatStatus.PUBLISHED,
+                audioAsset: { status: FileAssetStatus.READY },
+              },
+            },
+          },
         },
         orderBy: { createdAt: 'desc' },
         include: {
@@ -743,6 +758,7 @@ export class CatalogService {
         status: BeatStatus.PUBLISHED,
         OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
         owner: { isActive: true, role: 'PRODUCER' },
+        audioAsset: { status: FileAssetStatus.READY },
       },
       select: { id: true, ownerId: true, title: true },
     });
@@ -933,6 +949,7 @@ export class CatalogService {
         status: BeatStatus.PUBLISHED,
         OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
         owner: { isActive: true, role: 'PRODUCER' },
+        audioAsset: { status: FileAssetStatus.READY },
       },
       select: { id: true },
     });
@@ -1188,6 +1205,7 @@ export class CatalogService {
         status: BeatStatus.PUBLISHED,
         OR: [{ scheduledAt: null }, { scheduledAt: { lte: new Date() } }],
         owner: { isActive: true, role: 'PRODUCER' },
+        audioAsset: { status: FileAssetStatus.READY },
       },
       select: { id: true, ownerId: true, title: true },
     });
@@ -1398,6 +1416,11 @@ export class CatalogService {
         existing.freeDownloadMode,
         existing.licenses,
       );
+      if (existing.audioAsset.status !== FileAssetStatus.READY) {
+        throw new BadRequestException(
+          'El audio debe estar subido y listo antes de aprobar el beat.',
+        );
+      }
     }
     const updated = await this.prisma.$transaction(async (transaction) => {
       const beat = await transaction.beat.update({
@@ -1444,13 +1467,18 @@ export class CatalogService {
   ): Promise<BeatView> {
     const beat = await this.prisma.beat.findFirst({
       where: { id, ownerId },
-      include: { licenses: true },
+      include: { licenses: true, audioAsset: { select: { status: true } } },
     });
     if (!beat) throw new NotFoundException('Beat no encontrado.');
     if (status === BeatStatus.PUBLISHED && !beat.licenses.some((license) => license.enabled)) {
       throw new BadRequestException('Un beat publicado necesita al menos una licencia.');
     }
     if (status === BeatStatus.PUBLISHED) {
+      if (beat.audioAsset.status !== FileAssetStatus.READY) {
+        throw new BadRequestException(
+          'El audio debe estar subido y listo antes de publicar el beat.',
+        );
+      }
       this.assertFreeDownloadConfiguration(
         beat.freeDownloadEnabled,
         beat.freeDownloadMode,
@@ -1472,7 +1500,7 @@ export class CatalogService {
   async update(ownerId: string, id: string, dto: UpdateBeatDto): Promise<BeatView> {
     const existing = await this.prisma.beat.findFirst({
       where: { id, ownerId },
-      include: { licenses: true },
+      include: { licenses: true, audioAsset: { select: { status: true } } },
     });
     if (!existing) throw new NotFoundException('Beat no encontrado.');
 
@@ -1498,6 +1526,7 @@ export class CatalogService {
     const assetIds = [dto.audioAssetId, dto.coverAssetId].filter((assetId): assetId is string =>
       Boolean(assetId),
     );
+    let audioReady = existing.audioAsset.status === FileAssetStatus.READY;
     if (assetIds.length > 0) {
       const assets = await this.prisma.fileAsset.findMany({
         where: { ownerId, id: { in: assetIds }, status: FileAssetStatus.READY },
@@ -1506,6 +1535,7 @@ export class CatalogService {
         const audio = assets.find((asset) => asset.id === dto.audioAssetId);
         if (!audio || audio.kind !== FileAssetKind.AUDIO)
           throw new BadRequestException('El audio debe estar subido y listo.');
+        audioReady = true;
         const linkedAudio = await this.prisma.beat.findFirst({
           where: { audioAssetId: audio.id, id: { not: id } },
           select: { id: true },
@@ -1522,6 +1552,11 @@ export class CatalogService {
         });
         if (linkedCover) throw new BadRequestException('Esa portada ya está asociada a otro beat.');
       }
+    }
+    if (nextStatus === BeatStatus.PUBLISHED && !audioReady) {
+      throw new BadRequestException(
+        'El audio debe estar subido y listo antes de publicar el beat.',
+      );
     }
 
     const updated = await this.prisma.$transaction(async (transaction) => {

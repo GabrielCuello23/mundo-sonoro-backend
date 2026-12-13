@@ -132,6 +132,7 @@ export class PaymentsService {
       client_id: appId,
       response_type: 'code',
       platform_id: 'mp',
+      scope: 'read write offline_access',
       state,
       redirect_uri: redirectUri,
     }).toString();
@@ -666,6 +667,33 @@ export class PaymentsService {
         ...(purchaseAccessToken ? { purchaseAccessToken } : {}),
       };
     } catch (error) {
+      const failure = error as {
+        status?: unknown;
+        statusCode?: unknown;
+        error?: unknown;
+        response?: { status?: unknown };
+        causes?: unknown;
+      };
+      const providerCauses = Array.isArray(failure.causes)
+        ? failure.causes.slice(0, 5).map((cause) => {
+            if (!cause || typeof cause !== 'object') return cause;
+            const safeCause = cause as Record<string, unknown>;
+            return {
+              code: safeCause.code ?? null,
+              description: safeCause.description ?? null,
+              message: safeCause.message ?? null,
+              type: safeCause.type ?? null,
+            };
+          })
+        : null;
+      this.logger.error(
+        JSON.stringify({
+          event: 'mercadopago_provider_error',
+          status: failure.status ?? failure.statusCode ?? failure.response?.status ?? null,
+          error: typeof failure.error === 'string' ? failure.error.slice(0, 240) : null,
+          causes: providerCauses,
+        }),
+      );
       // A transport timeout or a post-payment failure is not a declined charge.
       if (!providerResponded && isDefinitiveProviderFailure(error)) {
         await this.prisma.$transaction(async (transaction) => {
@@ -1137,7 +1165,7 @@ export class PaymentsService {
     const subscription = await this.subscriptions.ensureForProducer(userId);
     const requestedPlan = dto.plan ?? subscription.plan;
     const status = await this.subscriptions.getStatus(userId);
-    if (status.isActive && subscription.plan === requestedPlan)
+    if (status.isActive && !status.isFree && subscription.plan === requestedPlan)
       throw new BadRequestException('Tu plan ya está activo.');
     const platformAccessToken = this.config.get<string>('mercadopago.accessToken');
     if (!platformAccessToken)
@@ -1231,7 +1259,7 @@ export class PaymentsService {
     const subscription = await this.subscriptions.ensureForProducer(userId);
     const requestedPlan = dto.plan ?? subscription.plan;
     const status = await this.subscriptions.getStatus(userId);
-    if (status.isActive && subscription.plan === requestedPlan)
+    if (status.isActive && !status.isFree && subscription.plan === requestedPlan)
       throw new BadRequestException('Tu plan ya está activo.');
     const accessToken = this.config.get<string>('mercadopago.accessToken');
     if (!accessToken)
@@ -2464,7 +2492,7 @@ export class PaymentsService {
   private encryptionKey(): Buffer {
     return createHash('sha256')
       .update(
-        this.config.get<string>('mercadopago.encryptionKey') ??
+        this.config.get<string>('mercadopago.encryptionKey') ||
           this.config.getOrThrow<string>('auth.jwtSecret'),
       )
       .digest();

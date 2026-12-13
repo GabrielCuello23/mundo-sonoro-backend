@@ -17,4 +17,10 @@ export class CreateSubscriptionTicketsDto {
   @Min(1)
   @Max(120)
   accessDurationMonths!: number;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(10_000)
+  beatLimit!: number;
 }

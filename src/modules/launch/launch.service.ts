@@ -83,11 +83,22 @@ export class LaunchService {
   }
 
   private async createWaitlistBenefitCode(transaction: Prisma.TransactionClient): Promise<string> {
+    const settings = await transaction.producerSubscriptionSettings.upsert({
+      where: { id: 1 },
+      update: {},
+      create: { id: 1, freeAccessBeatLimit: 20 },
+      select: { freeAccessBeatLimit: true },
+    });
     for (let attempt = 0; attempt < 10; attempt += 1) {
       const code = randomInt(100_000_000, 1_000_000_000).toString();
       try {
         await transaction.producerSubscriptionTicket.create({
-          data: { code, plan: ProducerPlan.MONTHLY, accessDurationMonths: 6 },
+          data: {
+            code,
+            plan: ProducerPlan.MONTHLY,
+            accessDurationMonths: 6,
+            beatLimit: settings.freeAccessBeatLimit,
+          },
         });
         return code;
       } catch (error) {

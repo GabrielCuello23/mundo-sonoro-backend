@@ -184,6 +184,18 @@ export class IdentityService {
             : waitlistFreeMonths
               ? addCalendarMonths(startedAt, waitlistFreeMonths)
               : null;
+          const freeAccessBeatLimit = ticket
+            ? ticket.beatLimit
+            : waitlistFreeMonths
+              ? (
+                  await transaction.producerSubscriptionSettings.upsert({
+                    where: { id: 1 },
+                    update: {},
+                    create: { id: 1, freeAccessBeatLimit: 20 },
+                    select: { freeAccessBeatLimit: true },
+                  })
+                ).freeAccessBeatLimit
+              : null;
           if (waitlistFreeMonths && !ticket) waitlistAccessEndsAt = freeAccessEndsAt;
           const subscription = await transaction.producerSubscription.create({
             data: {
@@ -196,6 +208,7 @@ export class IdentityService {
               trialStartedAt: startedAt,
               trialEndsAt: ticket || waitlistFreeMonths ? startedAt : trialEndsAt,
               freeAccessEndsAt: freeAccessEndsAt ?? undefined,
+              freeAccessBeatLimit: freeAccessBeatLimit ?? undefined,
               currentPeriodStartedAt: ticket || waitlistFreeMonths ? startedAt : undefined,
               currentPeriodEndsAt: freeAccessEndsAt ?? undefined,
               monthlyPriceCents: 100,
@@ -555,6 +568,14 @@ export class IdentityService {
           if (role === UserRole.PRODUCER) {
             const startedAt = new Date();
             const freeAccessEndsAt = addCalendarMonths(startedAt, 6);
+            const freeAccessBeatLimit = (
+              await transaction.producerSubscriptionSettings.upsert({
+                where: { id: 1 },
+                update: {},
+                create: { id: 1, freeAccessBeatLimit: 20 },
+                select: { freeAccessBeatLimit: true },
+              })
+            ).freeAccessBeatLimit;
             await transaction.producerSubscription.create({
               data: {
                 userId: created.id,
@@ -563,6 +584,7 @@ export class IdentityService {
                 trialStartedAt: startedAt,
                 trialEndsAt: startedAt,
                 freeAccessEndsAt,
+                freeAccessBeatLimit,
                 currentPeriodStartedAt: startedAt,
                 currentPeriodEndsAt: freeAccessEndsAt,
                 monthlyPriceCents: 100,

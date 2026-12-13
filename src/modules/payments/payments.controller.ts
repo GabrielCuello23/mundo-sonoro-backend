@@ -80,7 +80,39 @@ export class PaymentsController {
     @Body() dto: CreateMercadoPagoPaymentDto,
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.payments.createMercadoPagoPayment(dto, request.user?.id, idempotencyKey);
+    return this.payments
+      .createMercadoPagoPayment(dto, request.user?.id, idempotencyKey)
+      .catch((error: unknown) => {
+        const failure = error as {
+          name?: unknown;
+          error?: unknown;
+          causes?: unknown;
+          status?: unknown;
+          statusCode?: unknown;
+          response?: {
+            status?: unknown;
+            data?: { error?: unknown; message?: unknown; cause?: unknown };
+          };
+        };
+        const safeMessage = error instanceof Error ? error.message.slice(0, 240) : 'unknown';
+        const providerData = failure.response?.data;
+        this.logger.error(
+          JSON.stringify({
+            event: 'mercadopago_payment_error',
+            name: typeof failure.name === 'string' ? failure.name : 'unknown',
+            status: failure.status ?? failure.statusCode ?? failure.response?.status ?? null,
+            message: safeMessage,
+            providerError:
+              typeof failure.error === 'string'
+                ? failure.error.slice(0, 240)
+                : (providerData?.error ?? null),
+            providerMessage: providerData?.message ?? null,
+            providerCause: providerData?.cause ?? null,
+            providerCauses: Array.isArray(failure.causes) ? failure.causes : null,
+          }),
+        );
+        throw error;
+      });
   }
 
   @Post('mercadopago/subscription')

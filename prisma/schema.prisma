@@ -1605,6 +1605,7 @@ model ProducerSubscription {
   trialStartedAt            DateTime
   trialEndsAt               DateTime
   freeAccessEndsAt          DateTime?
+  freeAccessBeatLimit       Int?
   currentPeriodStartedAt    DateTime?
   currentPeriodEndsAt       DateTime?
   monthlyPriceCents         Int                        @default(100)
@@ -1647,6 +1648,7 @@ model ProducerSubscriptionTicket {
   code                 String       @unique @db.VarChar(9)
   plan                 ProducerPlan @default(MONTHLY)
   accessDurationMonths Int          @default(1)
+  beatLimit            Int          @default(20)
   usedAt               DateTime?
   usedById             String?      @db.Uuid
   createdAt            DateTime     @default(now())
@@ -1656,6 +1658,15 @@ model ProducerSubscriptionTicket {
   @@index([usedAt])
   @@index([usedById])
   @@map("producer_subscription_tickets")
+}
+
+model ProducerSubscriptionSettings {
+  id                 Int      @id @default(1)
+  freeAccessBeatLimit Int     @default(20)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@map("producer_subscription_settings")
 }
 
 model ProducerLanding {

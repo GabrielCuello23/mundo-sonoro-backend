@@ -104,6 +104,7 @@ export class RewardsService {
     await this.assertProducer(userId);
     const account = await this.ensureAccount(userId);
     await this.subscriptions.ensureForProducer(userId);
+    const freeAccessBeatLimit = await this.subscriptions.getFreeAccessBeatLimit();
     const freeAccessEndsAt = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}))::text`;
       const subscription = await tx.producerSubscription.findUniqueOrThrow({ where: { userId } });
@@ -126,7 +127,7 @@ export class RewardsService {
         );
       await tx.producerSubscription.update({
         where: { userId },
-        data: { status: 'ACTIVE', trialEndsAt: now, freeAccessEndsAt },
+        data: { status: 'ACTIVE', trialEndsAt: now, freeAccessEndsAt, freeAccessBeatLimit },
       });
       await tx.rewardTransaction.create({
         data: {

@@ -158,7 +158,7 @@ export class UsersService {
       q?: string;
       page?: number;
       pageSize?: number;
-      paymentSource?: 'all' | 'paid' | 'code' | 'unpaid';
+      paymentSource?: 'all' | 'paid' | 'code' | 'free' | 'unpaid';
       emailVerification?: 'all' | 'verified' | 'unverified';
     } = {},
   ) {
@@ -179,6 +179,11 @@ export class UsersService {
       ...activeSubscription,
       lastPaymentStatus: 'free_ticket',
     };
+    const freeAccessSubscription: Prisma.ProducerSubscriptionWhereInput = {
+      ...activeSubscription,
+      freeAccessEndsAt: { gt: now },
+      OR: [{ lastPaymentStatus: null }, { lastPaymentStatus: { not: 'free_ticket' } }],
+    };
     const where: Prisma.UserWhereInput = {
       isActive: true,
       role: UserRole.PRODUCER,
@@ -186,11 +191,15 @@ export class UsersService {
       ...(query.emailVerification === 'unverified' ? { emailVerifiedAt: null } : {}),
       ...(query.paymentSource === 'paid' ? { producerSubscription: { is: paidSubscription } } : {}),
       ...(query.paymentSource === 'code' ? { producerSubscription: { is: codeSubscription } } : {}),
+      ...(query.paymentSource === 'free'
+        ? { producerSubscription: { is: freeAccessSubscription } }
+        : {}),
       ...(query.paymentSource === 'unpaid'
         ? {
             NOT: [
               { producerSubscription: { is: paidSubscription } },
               { producerSubscription: { is: codeSubscription } },
+              { producerSubscription: { is: freeAccessSubscription } },
             ],
           }
         : {}),
@@ -246,8 +255,11 @@ export class UsersService {
         freeAccessEndsAt: producer.producerSubscription?.freeAccessEndsAt?.toISOString() ?? null,
         subscriptionPlan: producer.producerSubscription?.plan ?? null,
         paymentSource:
-          producer.producerSubscription?.lastPaymentStatus === 'free_ticket'
-            ? 'code'
+          producer.producerSubscription?.freeAccessEndsAt &&
+          producer.producerSubscription.freeAccessEndsAt > now
+            ? producer.producerSubscription.lastPaymentStatus === 'free_ticket'
+              ? 'code'
+              : 'free'
             : producer.producerSubscription?.status === ProducerSubscriptionStatus.ACTIVE &&
                 producer.producerSubscription.currentPeriodEndsAt &&
                 producer.producerSubscription.currentPeriodEndsAt > now &&
@@ -382,6 +394,7 @@ export class UsersService {
     }
 
     const subscription = await this.subscriptions.ensureForProducer(userId);
+    const freeAccessBeatLimit = await this.subscriptions.getFreeAccessBeatLimit();
     const now = new Date();
     const baseDate =
       subscription.freeAccessEndsAt && subscription.freeAccessEndsAt > now
@@ -396,6 +409,7 @@ export class UsersService {
         status: ProducerSubscriptionStatus.ACTIVE,
         trialEndsAt: now,
         freeAccessEndsAt,
+        freeAccessBeatLimit,
       },
     });
     await this.recordAudit(actorId, 'PRODUCER_FREE_ACCESS_GRANTED', userId, {
@@ -429,7 +443,7 @@ export class UsersService {
         : ProducerSubscriptionStatus.EXPIRED;
     await this.prisma.producerSubscription.update({
       where: { userId },
-      data: { freeAccessEndsAt: null, status: nextStatus },
+      data: { freeAccessEndsAt: null, freeAccessBeatLimit: null, status: nextStatus },
     });
     await this.recordAudit(actorId, 'PRODUCER_FREE_ACCESS_REVOKED', userId, {
       previousFreeAccessEndsAt: subscription.freeAccessEndsAt?.toISOString() ?? null,

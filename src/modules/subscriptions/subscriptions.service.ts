@@ -22,6 +22,8 @@ import { NotificationsService } from '../notifications/notifications.service';
 
 export const PRODUCER_TRIAL_DAYS = 7;
 export const PRODUCER_TRIAL_BEAT_LIMIT = 10;
+export const PRODUCER_FREE_ACCESS_BEAT_LIMIT = 20;
+export const MAX_PRODUCER_FREE_ACCESS_BEAT_LIMIT = 10_000;
 export const PRODUCER_MONTHLY_PRICE_CENTS = 100;
 export const PRODUCER_PRO_PRICE_CENTS = 100;
 export const PRODUCER_MONTHLY_CURRENCY = 'ARS';
@@ -33,6 +35,39 @@ export const PRODUCER_PLAN_PRICES = {
 
 const SUBSCRIPTION_TICKET_MIN = 100_000_000;
 const SUBSCRIPTION_TICKET_MAX = 1_000_000_000;
+
+export type ProducerAccessSource = 'TRIAL' | 'FREE_ACCESS' | 'PAID' | 'NONE';
+
+export function getProducerUploadPolicy(input: {
+  status: ProducerSubscriptionStatus;
+  isFree: boolean;
+  beatCount: number;
+  freeAccessBeatLimit?: number;
+}) {
+  if (input.isFree) {
+    const beatLimit = input.freeAccessBeatLimit ?? PRODUCER_FREE_ACCESS_BEAT_LIMIT;
+    return {
+      accessSource: 'FREE_ACCESS' as ProducerAccessSource,
+      canUpload: input.beatCount < beatLimit,
+      beatLimit,
+    };
+  }
+  if (input.status === ProducerSubscriptionStatus.TRIAL) {
+    return {
+      accessSource: 'TRIAL' as ProducerAccessSource,
+      canUpload: input.beatCount < PRODUCER_TRIAL_BEAT_LIMIT,
+      beatLimit: PRODUCER_TRIAL_BEAT_LIMIT,
+    };
+  }
+  if (input.status === ProducerSubscriptionStatus.ACTIVE) {
+    return {
+      accessSource: 'PAID' as ProducerAccessSource,
+      canUpload: true,
+      beatLimit: null,
+    };
+  }
+  return { accessSource: 'NONE' as ProducerAccessSource, canUpload: false, beatLimit: null };
+}
 
 export function isProducerSubscriptionActive(
   subscription: {
@@ -171,6 +206,7 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
           code: true,
           plan: true,
           accessDurationMonths: true,
+          beatLimit: true,
           usedAt: true,
           createdAt: true,
           usedBy: {
@@ -186,6 +222,7 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
       this.prisma.producerSubscriptionTicket.count(),
       this.prisma.producerSubscriptionTicket.count({ where: { usedAt: null } }),
     ]);
+    const settings = await this.getTicketSettings();
     return {
       summary: {
         total: allCount,
@@ -197,6 +234,7 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
         code: ticket.code,
         plan: ticket.plan,
         accessDurationMonths: ticket.accessDurationMonths,
+        beatLimit: ticket.beatLimit,
         status: ticket.usedAt ? 'USED' : 'AVAILABLE',
         createdAt: ticket.createdAt.toISOString(),
         usedAt: ticket.usedAt?.toISOString() ?? null,
@@ -208,6 +246,7 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
         total,
         totalPages: Math.ceil(total / query.pageSize),
       },
+      settings,
     };
   }
 
@@ -215,16 +254,27 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
     quantity: number,
     plan: ProducerPlan,
     accessDurationMonths: number,
+    beatLimit: number,
     actorId: string,
   ) {
     const createdCodes: string[] = [];
 
     await this.prisma.$transaction(async (transaction) => {
+      await transaction.producerSubscriptionSettings.upsert({
+        where: { id: 1 },
+        update: { freeAccessBeatLimit: beatLimit },
+        create: { id: 1, freeAccessBeatLimit: beatLimit },
+      });
+      await transaction.producerSubscriptionTicket.updateMany({ data: { beatLimit } });
+      await transaction.producerSubscription.updateMany({
+        where: { freeAccessEndsAt: { gt: new Date() } },
+        data: { freeAccessBeatLimit: beatLimit },
+      });
       while (createdCodes.length < quantity) {
         const code = randomInt(SUBSCRIPTION_TICKET_MIN, SUBSCRIPTION_TICKET_MAX).toString();
         try {
           await transaction.producerSubscriptionTicket.create({
-            data: { code, plan, accessDurationMonths },
+            data: { code, plan, accessDurationMonths, beatLimit },
           });
           createdCodes.push(code);
         } catch (error) {
@@ -241,11 +291,50 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
         userId: actorId,
         action: 'SUBSCRIPTION_CODES_CREATED',
         entityType: 'SUBSCRIPTION_TICKET',
-        metadata: { quantity: createdCodes.length, plan, accessDurationMonths },
+        metadata: { quantity: createdCodes.length, plan, accessDurationMonths, beatLimit },
       },
     });
 
-    return { created: createdCodes.length };
+    return { created: createdCodes.length, beatLimit };
+  }
+
+  async getTicketSettings() {
+    const settings = await this.prisma.producerSubscriptionSettings.upsert({
+      where: { id: 1 },
+      update: {},
+      create: { id: 1, freeAccessBeatLimit: PRODUCER_FREE_ACCESS_BEAT_LIMIT },
+      select: { freeAccessBeatLimit: true },
+    });
+    return { beatLimit: settings.freeAccessBeatLimit };
+  }
+
+  async getFreeAccessBeatLimit() {
+    const settings = await this.getTicketSettings();
+    return settings.beatLimit;
+  }
+
+  async updateTicketSettings(beatLimit: number, actorId: string) {
+    await this.prisma.$transaction(async (transaction) => {
+      await transaction.producerSubscriptionSettings.upsert({
+        where: { id: 1 },
+        update: { freeAccessBeatLimit: beatLimit },
+        create: { id: 1, freeAccessBeatLimit: beatLimit },
+      });
+      await transaction.producerSubscriptionTicket.updateMany({ data: { beatLimit } });
+      await transaction.producerSubscription.updateMany({
+        where: { freeAccessEndsAt: { gt: new Date() } },
+        data: { freeAccessBeatLimit: beatLimit },
+      });
+      await transaction.auditLog.create({
+        data: {
+          userId: actorId,
+          action: 'SUBSCRIPTION_CODE_SETTINGS_UPDATED',
+          entityType: 'SUBSCRIPTION_TICKET',
+          metadata: { beatLimit },
+        },
+      });
+    });
+    return { beatLimit };
   }
 
   async deleteTicket(id: string, actorId: string) {
@@ -339,6 +428,12 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
     const isActive = status === ProducerSubscriptionStatus.ACTIVE;
     const isFree = Boolean(subscription.freeAccessEndsAt && subscription.freeAccessEndsAt > now);
     const planActive = isTrial || isActive || isFree;
+    const uploadPolicy = getProducerUploadPolicy({
+      status,
+      isFree,
+      beatCount,
+      freeAccessBeatLimit: subscription.freeAccessBeatLimit ?? undefined,
+    });
     const subscriptionPlan = subscription.plan;
     return {
       status,
@@ -348,13 +443,15 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
       isTrial,
       isActive,
       isFree,
+      isPaid: uploadPolicy.accessSource === 'PAID',
+      accessSource: uploadPolicy.accessSource,
       inactivityWarning: (isFree || isTrial) && inactiveDays >= 20 && inactiveDays < 30,
       inactivityDaysLeft: Math.max(0, 30 - inactiveDays),
       isPro: planActive && subscriptionPlan === ProducerPlan.PRO,
       canUseProStorefront: planActive && subscriptionPlan === ProducerPlan.PRO,
-      canUpload: isActive || (isTrial && beatCount < PRODUCER_TRIAL_BEAT_LIMIT),
+      canUpload: uploadPolicy.canUpload,
       beatCount,
-      beatLimit: isActive ? null : PRODUCER_TRIAL_BEAT_LIMIT,
+      beatLimit: uploadPolicy.beatLimit,
       trialEndsAt: subscription.trialEndsAt.toISOString(),
       freeAccessEndsAt: subscription.freeAccessEndsAt?.toISOString() ?? null,
       currentPeriodEndsAt: subscription.currentPeriodEndsAt?.toISOString() ?? null,
@@ -393,6 +490,9 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
     if (!user || user.role !== UserRole.PRODUCER) return;
     const status = await this.getStatus(userId);
     if (status.canUpload) return;
+    if (status.isFree) {
+      throw new BadRequestException({ code: 'PRODUCER_FREE_ACCESS_BEAT_LIMIT' });
+    }
     if (status.isTrial) {
       throw new BadRequestException(
         `Alcanzaste el límite de ${PRODUCER_TRIAL_BEAT_LIMIT} beats del período de prueba. Activá el plan mensual para subir beats ilimitados.`,
@@ -463,6 +563,7 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
           currentPeriodStartedAt: startedAt,
           currentPeriodEndsAt: endsAt,
           freeAccessEndsAt: null,
+          freeAccessBeatLimit: null,
           providerPaymentId,
           providerOrderId: null,
           providerExternalReference: null,
@@ -520,6 +621,7 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
           currentPeriodStartedAt: startedAt,
           currentPeriodEndsAt: accessEndsAt,
           freeAccessEndsAt: accessEndsAt,
+          freeAccessBeatLimit: ticket.beatLimit,
           providerPaymentId: null,
           providerOrderId: null,
           providerExternalReference: null,
