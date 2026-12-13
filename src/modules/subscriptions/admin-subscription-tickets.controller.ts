@@ -28,6 +28,11 @@ export class AdminSubscriptionTicketsController {
     return this.subscriptions.listTickets(query);
   }
 
+  @Get('analytics')
+  analytics() {
+    return this.subscriptions.getTicketAnalytics();
+  }
+
   @Patch('settings')
   updateSettings(
     @Req() request: AuthenticatedRequest,
@@ -45,6 +50,14 @@ export class AdminSubscriptionTicketsController {
       dto.beatLimit,
       request.user!.id,
     );
+  }
+
+  @Post('analytics/:userId/notify')
+  notifyBeatLimitApproaching(
+    @Req() request: AuthenticatedRequest,
+    @Param('userId', new ParseUUIDPipe()) userId: string,
+  ) {
+    return this.subscriptions.notifyBeatLimitApproaching(userId, request.user!.id);
   }
 
   @Delete(':id')

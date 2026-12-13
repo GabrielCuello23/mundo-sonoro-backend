@@ -1392,7 +1392,7 @@ export class CatalogService {
     actorId: string,
     beatId: string,
     decision: 'approve' | 'reject',
-    reason: string,
+    reason?: string,
   ) {
     const existing = await this.prisma.beat.findUnique({
       where: { id: beatId },
@@ -1445,7 +1445,7 @@ export class CatalogService {
             producerName: existing.owner.displayName,
             previousStatus: existing.status,
             nextStatus,
-            reason: reason.trim(),
+            reason: reason?.trim() || null,
           },
         },
       });
@@ -1453,7 +1453,7 @@ export class CatalogService {
     });
     return {
       decision,
-      reason: reason.trim(),
+      reason: reason?.trim() || null,
       producer: existing.owner,
       beat: await this.toView(updated),
     };

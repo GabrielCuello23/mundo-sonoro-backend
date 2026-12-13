@@ -9,6 +9,7 @@ import {
   Min,
   MinLength,
   NotEquals,
+  ValidateIf,
 } from 'class-validator';
 import { ListQueryDto } from '../../../common/dto/list-query.dto';
 
@@ -63,8 +64,9 @@ export class ReviewBeatDto {
   @IsIn(['approve', 'reject'])
   decision!: 'approve' | 'reject';
 
+  @ValidateIf((value) => value.decision === 'reject')
   @IsString()
   @MinLength(5)
   @MaxLength(500)
-  reason!: string;
+  reason?: string;
 }

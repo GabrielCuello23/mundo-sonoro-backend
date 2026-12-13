@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import {
   Prisma,
+  BeatStatus,
   ProducerPlan,
   ProducerSubscriptionPaymentKind,
   ProducerSubscriptionStatus,
@@ -248,6 +249,139 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
       },
       settings,
     };
+  }
+
+  async getTicketAnalytics() {
+    const now = new Date();
+    const [
+      total,
+      available,
+      monthlyTotal,
+      monthlyAvailable,
+      proTotal,
+      proAvailable,
+      freeSubscriptions,
+    ] = await Promise.all([
+      this.prisma.producerSubscriptionTicket.count(),
+      this.prisma.producerSubscriptionTicket.count({ where: { usedAt: null } }),
+      this.prisma.producerSubscriptionTicket.count({ where: { plan: ProducerPlan.MONTHLY } }),
+      this.prisma.producerSubscriptionTicket.count({
+        where: { plan: ProducerPlan.MONTHLY, usedAt: null },
+      }),
+      this.prisma.producerSubscriptionTicket.count({ where: { plan: ProducerPlan.PRO } }),
+      this.prisma.producerSubscriptionTicket.count({
+        where: { plan: ProducerPlan.PRO, usedAt: null },
+      }),
+      this.prisma.producerSubscription.findMany({
+        where: {
+          freeAccessEndsAt: { gt: now },
+          user: { role: UserRole.PRODUCER, isActive: true },
+        },
+        select: {
+          userId: true,
+          freeAccessBeatLimit: true,
+          user: { select: { displayName: true, email: true } },
+        },
+      }),
+    ]);
+    const producerIds = freeSubscriptions.map((subscription) => subscription.userId);
+    const publishedCounts = producerIds.length
+      ? await this.prisma.beat.groupBy({
+          by: ['ownerId'],
+          where: { ownerId: { in: producerIds }, status: BeatStatus.PUBLISHED },
+          _count: { _all: true },
+        })
+      : [];
+    const countByProducer = new Map(
+      publishedCounts.map((item) => [item.ownerId, item._count._all]),
+    );
+    const nearLimitUsers = freeSubscriptions
+      .map((subscription) => {
+        const beatLimit = subscription.freeAccessBeatLimit ?? PRODUCER_FREE_ACCESS_BEAT_LIMIT;
+        const beatCount = countByProducer.get(subscription.userId) ?? 0;
+        return {
+          userId: subscription.userId,
+          displayName: subscription.user.displayName,
+          email: subscription.user.email,
+          beatCount,
+          beatLimit,
+          remaining: Math.max(beatLimit - beatCount, 0),
+          percentage: Math.min(100, Math.round((beatCount / beatLimit) * 100)),
+        };
+      })
+      .filter((user) => user.beatCount >= Math.max(1, Math.ceil(user.beatLimit * 0.8)))
+      .sort(
+        (left, right) => right.percentage - left.percentage || right.beatCount - left.beatCount,
+      );
+
+    return {
+      summary: { total, available, used: total - available },
+      status: [
+        { key: 'available', count: available },
+        { key: 'used', count: total - available },
+      ],
+      plans: [
+        {
+          plan: ProducerPlan.MONTHLY,
+          total: monthlyTotal,
+          available: monthlyAvailable,
+          used: monthlyTotal - monthlyAvailable,
+        },
+        {
+          plan: ProducerPlan.PRO,
+          total: proTotal,
+          available: proAvailable,
+          used: proTotal - proAvailable,
+        },
+      ],
+      countries: total - available > 0 ? [{ country: null, count: total - available }] : [],
+      countryDataAvailable: false,
+      nearLimitUsers,
+    };
+  }
+
+  async notifyBeatLimitApproaching(userId: string, actorId: string) {
+    const subscription = await this.prisma.producerSubscription.findFirst({
+      where: {
+        userId,
+        freeAccessEndsAt: { gt: new Date() },
+        user: { role: UserRole.PRODUCER, isActive: true },
+      },
+      select: {
+        freeAccessBeatLimit: true,
+        user: { select: { id: true, email: true, displayName: true } },
+      },
+    });
+    if (!subscription) throw new BadRequestException('El usuario no tiene acceso gratuito activo.');
+    const beatLimit = subscription.freeAccessBeatLimit ?? (await this.getFreeAccessBeatLimit());
+    const beatCount = await this.prisma.beat.count({
+      where: { ownerId: userId, status: BeatStatus.PUBLISHED },
+    });
+    if (beatCount < Math.max(1, Math.ceil(beatLimit * 0.8))) {
+      throw new BadRequestException('El usuario todavía no está cerca del límite de beats.');
+    }
+    await this.identity.sendProducerBeatLimitApproachingEmail(
+      subscription.user.email,
+      subscription.user.displayName,
+      beatCount,
+      beatLimit,
+    );
+    await this.notifications.create({
+      userId,
+      type: 'PRODUCER_BEAT_LIMIT_APPROACHING',
+      title: 'Estás cerca del límite de beats gratuitos',
+      message: `Publicaste ${beatCount} de ${beatLimit} beats disponibles. Activá un plan para seguir publicando sin límite.`,
+    });
+    await this.prisma.auditLog.create({
+      data: {
+        userId: actorId,
+        action: 'PRODUCER_BEAT_LIMIT_NOTIFICATION_SENT',
+        entityType: 'USER',
+        entityId: userId,
+        metadata: { beatCount, beatLimit, recipientEmail: subscription.user.email },
+      },
+    });
+    return { sent: true, userId };
   }
 
   async createTickets(

@@ -1194,6 +1194,38 @@ export class IdentityService {
     }
   }
 
+  async sendProducerBeatLimitApproachingEmail(
+    email: string,
+    recipientName: string,
+    beatCount: number,
+    beatLimit: number,
+  ): Promise<void> {
+    const apiKey = this.config.get<string>('email.resendApiKey');
+    if (!apiKey)
+      throw new ServiceUnavailableException('El proveedor de email no está configurado.');
+    const safeName = this.escapeHtml(recipientName);
+    const remaining = Math.max(beatLimit - beatCount, 0);
+    const message = `Publicaste ${beatCount} de ${beatLimit} beats disponibles. Te quedan ${remaining}. Activá un plan para seguir publicando sin límite.`;
+    const response = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        from: this.config.getOrThrow<string>('email.from'),
+        to: [email],
+        subject: 'Estás cerca del límite de beats gratuitos',
+        text: `Hola ${recipientName},\n\n${message}\n\nActivá tu plan en ${this.config.getOrThrow<string>('app.publicSiteUrl')}/subscribe`,
+        html: `<div style="font-family:Arial,sans-serif;color:#171b11"><p>Hola ${safeName},</p><p>${message}</p><p>Activá un plan para seguir publicando sin límite.</p><a href="${this.config.getOrThrow<string>('app.publicSiteUrl')}/subscribe">Activar mi plan</a></div>`,
+      }),
+    });
+    if (!response.ok) {
+      const details = await response.text();
+      this.logger.error(
+        `Resend rechazó el aviso de límite de beats: ${response.status} ${details}`,
+      );
+      throw new ServiceUnavailableException('No se pudo enviar el aviso por email.');
+    }
+  }
+
   private async sendEmail(
     email: string,
     code: string,
