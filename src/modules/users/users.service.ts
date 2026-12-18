@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Prisma, ProducerSubscriptionStatus, UserRole } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
 import { IdentityService } from '../identity/identity.service';
@@ -15,6 +16,7 @@ export class UsersService {
     private readonly identity: IdentityService,
     private readonly subscriptions: SubscriptionsService,
     private readonly files: FilesService,
+    private readonly config: ConfigService,
   ) {}
 
   async getSavedSearches(userId: string) {
@@ -515,7 +517,8 @@ export class UsersService {
         ...(dto.publicContactEmail !== undefined
           ? { publicContactEmail: dto.publicContactEmail.trim().toLowerCase() || null }
           : {}),
-        ...(dto.paypalEmail !== undefined
+        ...(dto.paypalEmail !== undefined &&
+        this.config.get<string>('READY_PROD')?.trim().toLowerCase() === 'true'
           ? { paypalEmail: dto.paypalEmail.trim().toLowerCase() || null }
           : {}),
         ...(dto.avatarAssetId !== undefined ? { avatarAssetId: dto.avatarAssetId } : {}),

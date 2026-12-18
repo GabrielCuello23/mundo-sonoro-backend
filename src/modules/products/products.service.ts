@@ -4,7 +4,9 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   DigitalProductFileRole,
   DigitalProductVisibility,
@@ -44,6 +46,7 @@ export class ProductsService {
     private readonly prisma: PrismaService,
     private readonly files: FilesService,
     private readonly identity: IdentityService,
+    private readonly config: ConfigService,
   ) {}
 
   async createDigitalProduct(ownerId: string, dto: CreateDigitalProductDto) {
@@ -468,6 +471,10 @@ export class ProductsService {
   }
 
   async createServiceOrder(buyerId: string, dto: CreateServiceOrderDto) {
+    if (this.config.get<string>('READY_PROD')?.trim().toLowerCase() !== 'true')
+      throw new ServiceUnavailableException(
+        'Las compras y conexiones de pago se habilitarán cuando la plataforma se lance oficialmente.',
+      );
     const offering = await this.prisma.serviceOffering.findFirst({
       where: {
         id: dto.offeringId,

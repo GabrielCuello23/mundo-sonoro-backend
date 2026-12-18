@@ -105,7 +105,15 @@ export class PaymentsService {
     @Optional() private readonly receipts?: ReceiptQueueService,
   ) {}
 
+  private assertReadyProd() {
+    if (this.config.get<string>('READY_PROD')?.trim().toLowerCase() !== 'true')
+      throw new ServiceUnavailableException(
+        'Las compras y conexiones de pago se habilitarán cuando la plataforma se lance oficialmente.',
+      );
+  }
+
   async startMercadoPagoConnection(userId: string): Promise<string> {
+    this.assertReadyProd();
     const producer = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { role: true, isActive: true },
@@ -140,6 +148,7 @@ export class PaymentsService {
   }
 
   async completeMercadoPagoConnection(code: string, state: string): Promise<void> {
+    this.assertReadyProd();
     const oauthState = await this.prisma.mercadoPagoOAuthState.findUnique({ where: { state } });
     if (!oauthState || oauthState.consumedAt || oauthState.expiresAt <= new Date()) {
       throw new BadRequestException('La autorización de Mercado Pago expiró o no es válida.');
@@ -222,6 +231,7 @@ export class PaymentsService {
     buyerId?: string,
     idempotencyKey?: string,
   ) {
+    this.assertReadyProd();
     const normalizedIdempotencyKey = this.normalizeIdempotencyKey(idempotencyKey);
     if (!dto.acceptLicenseTerms)
       throw new BadRequestException(
@@ -1155,6 +1165,7 @@ export class PaymentsService {
     dto: CreateSubscriptionPaymentDto,
     idempotencyKey?: string,
   ) {
+    this.assertReadyProd();
     idempotencyKey = this.normalizeIdempotencyKey(idempotencyKey);
     const producer = await this.prisma.user.findUnique({
       where: { id: userId },
@@ -1248,6 +1259,7 @@ export class PaymentsService {
     dto: CreateSubscriptionOrderDto = {},
     idempotencyKey?: string,
   ) {
+    this.assertReadyProd();
     idempotencyKey = this.normalizeIdempotencyKey(idempotencyKey);
     const producer = await this.prisma.user.findUnique({
       where: { id: userId },

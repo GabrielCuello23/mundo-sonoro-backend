@@ -1,4 +1,10 @@
-import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+  Optional,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DiscountType, FileAssetStatus, OfferStatus, Prisma, UserRole } from '@prisma/client';
 import { PrismaService } from '../../database/prisma.service';
@@ -60,6 +66,7 @@ export class OffersService {
   ) {}
 
   async createOffer(buyerId: string, dto: CreateOfferDto) {
+    this.assertReadyProd();
     const now = new Date();
     const expiresAt = dto.expiresAt
       ? new Date(dto.expiresAt)
@@ -152,6 +159,7 @@ export class OffersService {
   }
 
   async respondToOffer(userId: string, id: string, dto: RespondOfferDto) {
+    if (dto.action !== OfferResponseAction.REJECT) this.assertReadyProd();
     const offer = await this.prisma.offer.findFirst({
       where: { id, OR: [{ buyerId: userId }, { producerId: userId }] },
       include: negotiationInclude,
@@ -244,6 +252,13 @@ export class OffersService {
       `Respondieron a tu oferta por ${offer.beat.title}`,
     );
     return this.serializeNegotiation(updated, userId);
+  }
+
+  private assertReadyProd() {
+    if (this.config?.get<string>('READY_PROD')?.trim().toLowerCase() !== 'true')
+      throw new ServiceUnavailableException(
+        'Las compras y conexiones de pago se habilitarán cuando la plataforma se lance oficialmente.',
+      );
   }
 
   async addOfferMessage(userId: string, id: string, dto: CreateOfferMessageDto) {
