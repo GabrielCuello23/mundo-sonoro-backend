@@ -146,6 +146,26 @@ export class IdentityService {
           waitlistEntry?.role === LaunchWaitlistRole.PRODUCER && !waitlistEntry.benefitCode
             ? 6
             : null;
+        const ticket = ticketCode
+          ? await transaction.producerSubscriptionTicket.findUnique({
+              where: { code: ticketCode },
+            })
+          : null;
+        if (ticketCode && !ticket) {
+          throw new BadRequestException('El código no existe o no es válido.');
+        }
+        if (ticket?.usedAt) throw new BadRequestException('Este código ya fue utilizado.');
+        if (ticket?.plan === ProducerPlan.MONTHLY && ticket.accessDurationMonths === 6) {
+          const producerCount = await transaction.user.count({
+            where: { role: UserRole.PRODUCER },
+          });
+          if (producerCount >= 200) {
+            throw new BadRequestException({
+              code: 'SIX_MONTH_PROMO_LIMIT_REACHED',
+              message: 'SIX_MONTH_PROMO_LIMIT_REACHED',
+            });
+          }
+        }
         const createdUser = await transaction.user.create({
           data: {
             email,
@@ -170,15 +190,6 @@ export class IdentityService {
         if (createdUser.role === UserRole.PRODUCER) {
           const startedAt = new Date();
           const trialEndsAt = new Date(startedAt.getTime() + 7 * 24 * 60 * 60 * 1000);
-          const ticket = ticketCode
-            ? await transaction.producerSubscriptionTicket.findUnique({
-                where: { code: ticketCode },
-              })
-            : null;
-          if (ticketCode && !ticket) {
-            throw new BadRequestException('El código no existe o no es válido.');
-          }
-          if (ticket?.usedAt) throw new BadRequestException('Este código ya fue utilizado.');
           const freeAccessEndsAt = ticket
             ? addCalendarMonths(startedAt, ticket.accessDurationMonths)
             : waitlistFreeMonths

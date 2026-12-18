@@ -561,6 +561,11 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
     const isTrial = status === ProducerSubscriptionStatus.TRIAL;
     const isActive = status === ProducerSubscriptionStatus.ACTIVE;
     const isFree = Boolean(subscription.freeAccessEndsAt && subscription.freeAccessEndsAt > now);
+    const sixMonthPromoAvailable =
+      (status === ProducerSubscriptionStatus.TRIAL ||
+        status === ProducerSubscriptionStatus.EXPIRED) &&
+      subscription.lastPaymentStatus !== 'free_ticket' &&
+      (await this.prisma.user.count({ where: { role: UserRole.PRODUCER } })) < 200;
     const planActive = isTrial || isActive || isFree;
     const uploadPolicy = getProducerUploadPolicy({
       status,
@@ -578,6 +583,7 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
       isActive,
       isFree,
       isPaid: uploadPolicy.accessSource === 'PAID',
+      sixMonthPromoAvailable,
       accessSource: uploadPolicy.accessSource,
       inactivityWarning: (isFree || isTrial) && inactiveDays >= 20 && inactiveDays < 30,
       inactivityDaysLeft: Math.max(0, 30 - inactiveDays),
@@ -728,61 +734,75 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
 
     const startedAt = new Date();
 
-    return this.prisma.$transaction(async (transaction) => {
-      const ticket = await transaction.producerSubscriptionTicket.findUnique({
-        where: { code },
-      });
-      if (!ticket) throw new BadRequestException('El código no existe o no es válido.');
-      if (ticket.usedAt) throw new BadRequestException('Este código ya fue utilizado.');
-      if (ticket.plan !== dto.plan) {
-        throw new BadRequestException('SUBSCRIPTION_TICKET_PLAN_MISMATCH');
-      }
+    return this.prisma.$transaction(
+      async (transaction) => {
+        const ticket = await transaction.producerSubscriptionTicket.findUnique({
+          where: { code },
+        });
+        if (!ticket) throw new BadRequestException('El código no existe o no es válido.');
+        if (ticket.usedAt) throw new BadRequestException('Este código ya fue utilizado.');
+        if (ticket.plan !== dto.plan) {
+          throw new BadRequestException('SUBSCRIPTION_TICKET_PLAN_MISMATCH');
+        }
+        if (ticket.plan === ProducerPlan.MONTHLY && ticket.accessDurationMonths === 6) {
+          const producerCount = await transaction.user.count({
+            where: { role: UserRole.PRODUCER },
+          });
+          if (producerCount >= 200) {
+            throw new BadRequestException({
+              code: 'SIX_MONTH_PROMO_LIMIT_REACHED',
+              message: 'SIX_MONTH_PROMO_LIMIT_REACHED',
+            });
+          }
+        }
 
-      const accessEndsAt = addCalendarMonths(startedAt, ticket.accessDurationMonths);
+        const accessEndsAt = addCalendarMonths(startedAt, ticket.accessDurationMonths);
 
-      const claimed = await transaction.producerSubscriptionTicket.updateMany({
-        where: { id: ticket.id, usedAt: null },
-        data: { usedAt: startedAt, usedById: userId },
-      });
-      if (claimed.count !== 1) throw new BadRequestException('Este código ya fue utilizado.');
+        const claimed = await transaction.producerSubscriptionTicket.updateMany({
+          where: { id: ticket.id, usedAt: null },
+          data: { usedAt: startedAt, usedById: userId },
+        });
+        if (claimed.count !== 1) throw new BadRequestException('Este código ya fue utilizado.');
 
-      const updatedSubscription = await transaction.producerSubscription.update({
-        where: { id: subscription.id },
-        data: {
-          status: ProducerSubscriptionStatus.ACTIVE,
-          plan: ticket.plan,
-          pendingPlan: null,
-          currentPeriodStartedAt: startedAt,
-          currentPeriodEndsAt: accessEndsAt,
-          freeAccessEndsAt: accessEndsAt,
-          freeAccessBeatLimit: ticket.beatLimit,
-          providerPaymentId: null,
-          providerOrderId: null,
-          providerExternalReference: null,
-          lastPaymentStatus: 'free_ticket',
-          lastPaymentAt: startedAt,
-          lastPaymentRaw: { source: 'subscription_ticket', ticketId: ticket.id },
-          monthlyPriceCents: PRODUCER_PLAN_PRICES[ticket.plan],
-          currency: PRODUCER_MONTHLY_CURRENCY,
-        },
-      });
-      await transaction.auditLog.create({
-        data: {
-          userId,
-          action: 'SUBSCRIPTION_CODE_REDEEMED',
-          entityType: 'SUBSCRIPTION_TICKET',
-          entityId: ticket.id,
-          metadata: { plan: ticket.plan, accessDurationMonths: ticket.accessDurationMonths },
-        },
-      });
+        const updatedSubscription = await transaction.producerSubscription.update({
+          where: { id: subscription.id },
+          data: {
+            status: ProducerSubscriptionStatus.ACTIVE,
+            plan: ticket.plan,
+            pendingPlan: null,
+            currentPeriodStartedAt: startedAt,
+            currentPeriodEndsAt: accessEndsAt,
+            freeAccessEndsAt: accessEndsAt,
+            freeAccessBeatLimit: ticket.beatLimit,
+            providerPaymentId: null,
+            providerOrderId: null,
+            providerExternalReference: null,
+            lastPaymentStatus: 'free_ticket',
+            lastPaymentAt: startedAt,
+            lastPaymentRaw: { source: 'subscription_ticket', ticketId: ticket.id },
+            monthlyPriceCents: PRODUCER_PLAN_PRICES[ticket.plan],
+            currency: PRODUCER_MONTHLY_CURRENCY,
+          },
+        });
+        await transaction.auditLog.create({
+          data: {
+            userId,
+            action: 'SUBSCRIPTION_CODE_REDEEMED',
+            entityType: 'SUBSCRIPTION_TICKET',
+            entityId: ticket.id,
+            metadata: { plan: ticket.plan, accessDurationMonths: ticket.accessDurationMonths },
+          },
+        });
 
-      return {
-        status: 'activated',
-        plan: updatedSubscription.plan,
-        accessDurationMonths: ticket.accessDurationMonths,
-        freeAccessEndsAt: updatedSubscription.freeAccessEndsAt?.toISOString() ?? null,
-      };
-    });
+        return {
+          status: 'activated',
+          plan: updatedSubscription.plan,
+          accessDurationMonths: ticket.accessDurationMonths,
+          freeAccessEndsAt: updatedSubscription.freeAccessEndsAt?.toISOString() ?? null,
+        };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+    );
   }
 
   async recordPaymentStatus(

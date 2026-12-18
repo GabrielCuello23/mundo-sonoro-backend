@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   BeatEventType,
   BeatStatus,
@@ -21,7 +22,10 @@ import {
 
 @Injectable()
 export class AdminService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly config?: ConfigService,
+  ) {}
 
   async getBuyerDashboard(userId: string) {
     const [user, likedBeats, favoriteProducers] = await Promise.all([
@@ -623,7 +627,15 @@ export class AdminService {
         },
       }),
     ]);
-    const progress = producerOnboardingProgress(user, Boolean(connection), beats);
+    const paymentsRequired =
+      this.config?.get<string>('READY_PROD')?.trim().toLowerCase() === 'true';
+    const progress = producerOnboardingProgress(
+      user,
+      Boolean(connection),
+      beats,
+      new Date(),
+      paymentsRequired,
+    );
     if (progress.completed && !user.onboardingCompletedAt) {
       await this.prisma.user.updateMany({
         where: { id: producerId, onboardingCompletedAt: null },

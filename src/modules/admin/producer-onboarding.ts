@@ -19,6 +19,7 @@ export function producerOnboardingProgress(
   connected: boolean,
   beats: OnboardingBeat[],
   now = new Date(),
+  paymentsRequired = true,
 ) {
   const published = beats.find(
     (beat) =>
@@ -36,7 +37,7 @@ export function producerOnboardingProgress(
       ...(!user.bio?.trim() ? ['bio'] : []),
       ...(!user.emailVerifiedAt ? ['emailVerification'] : []),
     ],
-    payments: connected ? [] : ['mercadoPago'],
+    payments: connected || !paymentsRequired ? [] : ['mercadoPago'],
     upload: first ? [] : ['beatTitle', 'beatAudio', 'saveBeat'],
     license: first?.licenses.length ? [] : ['enableLicense', 'saveLicense'],
     publish:
@@ -56,7 +57,7 @@ export function producerOnboardingProgress(
   };
   const steps = {
     profile: requirements.profile.length === 0,
-    payments: connected,
+    payments: connected || !paymentsRequired,
     upload: Boolean(first),
     license: Boolean(first?.licenses.length),
     publish: Boolean(published && user.username),
