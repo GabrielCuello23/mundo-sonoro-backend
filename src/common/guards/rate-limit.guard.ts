@@ -87,7 +87,7 @@ export class RateLimitGuard implements CanActivate {
         path.includes('/public/digital-products') ||
         path.includes('/public/producers'))
     ) {
-      return { name: 'public-search', limit: 120, windowSeconds: 60 };
+      return { name: 'public-search', limit: 1800, windowSeconds: 60 };
     }
     return undefined;
   }
