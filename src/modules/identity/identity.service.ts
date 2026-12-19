@@ -79,6 +79,7 @@ export interface AuthResult {
 export interface SessionContext {
   ipAddress?: string;
   userAgent?: string;
+  countryCode?: string;
 }
 
 const LEGAL_DOCUMENT_VERSIONS = {
@@ -187,6 +188,7 @@ export class IdentityService {
                 email,
                 username,
                 displayName: dto.displayName.trim(),
+                countryCode: dto.countryCode?.toUpperCase(),
                 role: nextRole,
                 referralCode: nextRole === UserRole.PRODUCER ? createReferralCode() : undefined,
                 musicPreferences: this.normalizeMusicPreferences(dto.musicPreferences ?? []),
@@ -600,6 +602,7 @@ export class IdentityService {
               email,
               username,
               displayName: email.split('@')[0],
+              countryCode: (dto.countryCode ?? context?.countryCode)?.toUpperCase(),
               role,
               emailVerifiedAt: new Date(),
               identities: {
@@ -854,6 +857,7 @@ export class IdentityService {
               payload.email,
             ),
             displayName: payload.name ?? payload.email.split('@')[0],
+            countryCode: context?.countryCode,
             emailVerifiedAt: new Date(),
           },
         }));

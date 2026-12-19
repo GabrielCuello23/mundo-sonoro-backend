@@ -3,6 +3,7 @@ import {
   ArrayMaxSize,
   IsArray,
   IsBoolean,
+  IsISO31661Alpha2,
   IsEmail,
   IsIn,
   IsOptional,
@@ -27,6 +28,9 @@ export class RegisterDto {
   @IsOptional()
   @IsIn([UserRole.BUYER, UserRole.PRODUCER])
   role?: UserRole;
+
+  @IsISO31661Alpha2()
+  countryCode!: string;
 
   @IsOptional()
   @IsArray()

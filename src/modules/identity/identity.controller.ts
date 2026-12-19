@@ -1,5 +1,6 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Post, Query, Req, Res } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { isISO31661Alpha2 } from 'class-validator';
 import { ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { Public } from '../../common/decorators/public.decorator';
@@ -21,6 +22,12 @@ export class IdentityController {
     private readonly identity: IdentityService,
     private readonly config: ConfigService,
   ) {}
+
+  @Public({ session: false })
+  @Get('location')
+  getLocationSuggestion(@Req() request: Request) {
+    return { countryCode: this.requestCountryCode(request) };
+  }
 
   @Public({ session: false })
   @Post('register')
@@ -272,6 +279,20 @@ export class IdentityController {
     return {
       ipAddress: request.ip,
       userAgent: request.get('user-agent') ?? undefined,
+      countryCode: this.requestCountryCode(request) ?? undefined,
     };
+  }
+
+  private requestCountryCode(request: Request): string | null {
+    return (
+      [
+        request.header('x-vercel-ip-country'),
+        request.header('cf-ipcountry'),
+        request.header('x-geo-country'),
+        request.header('x-country-code'),
+      ]
+        .find((value) => Boolean(value && isISO31661Alpha2(value)))
+        ?.toUpperCase() ?? null
+    );
   }
 }

@@ -306,6 +306,7 @@ model User {
   username                     String?                        @unique @db.VarChar(80)
   referralCode                 String?                        @unique @db.VarChar(32)
   displayName                  String                         @db.VarChar(120)
+  countryCode                  String?                        @db.VarChar(2)
   storeName                    String?                        @db.VarChar(120)
   bio                          String?                        @db.VarChar(500)
   socialLinks                  Json?

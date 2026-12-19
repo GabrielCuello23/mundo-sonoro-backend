@@ -219,47 +219,71 @@ export class AdminService {
   async getBusinessOverview(from: string, to: string) {
     const { start, end } = this.dateRange(from, to);
     const now = new Date();
-    const [newUsers, newProducers, activeSubscriptions, activeTrials, paymentEvents, statusEvents] =
-      await Promise.all([
-        this.prisma.user.count({ where: { createdAt: { gte: start, lt: end } } }),
-        this.prisma.user.count({
-          where: { role: UserRole.PRODUCER, createdAt: { gte: start, lt: end } },
-        }),
-        this.prisma.producerSubscription.count({
-          where: {
-            user: { role: UserRole.PRODUCER, isActive: true },
-            OR: [
-              { freeAccessEndsAt: { gt: now } },
-              {
-                status: ProducerSubscriptionStatus.TRIAL,
-                trialEndsAt: { gt: now },
-              },
-              {
-                status: ProducerSubscriptionStatus.ACTIVE,
-                OR: [{ currentPeriodEndsAt: null }, { currentPeriodEndsAt: { gt: now } }],
-              },
-            ],
-          },
-        }),
-        this.prisma.producerSubscription.count({
-          where: {
-            status: ProducerSubscriptionStatus.TRIAL,
-            trialEndsAt: { gt: now },
-            user: { role: UserRole.PRODUCER, isActive: true },
-          },
-        }),
-        this.prisma.producerSubscriptionPayment.findMany({
-          where: { createdAt: { gte: start, lt: end } },
-          select: { kind: true, amountCents: true, currency: true },
-        }),
-        this.prisma.auditLog.findMany({
-          where: {
-            action: 'PRODUCER_SUBSCRIPTION_STATUS_CHANGED',
-            createdAt: { gte: start, lt: end },
-          },
-          select: { metadata: true },
-        }),
-      ]);
+    const [
+      newUsers,
+      newProducers,
+      activeSubscriptions,
+      activeTrials,
+      paymentEvents,
+      statusEvents,
+      usersByCountry,
+    ] = await Promise.all([
+      this.prisma.user.count({ where: { createdAt: { gte: start, lt: end } } }),
+      this.prisma.user.count({
+        where: { role: UserRole.PRODUCER, createdAt: { gte: start, lt: end } },
+      }),
+      this.prisma.producerSubscription.count({
+        where: {
+          user: { role: UserRole.PRODUCER, isActive: true },
+          OR: [
+            { freeAccessEndsAt: { gt: now } },
+            {
+              status: ProducerSubscriptionStatus.TRIAL,
+              trialEndsAt: { gt: now },
+            },
+            {
+              status: ProducerSubscriptionStatus.ACTIVE,
+              OR: [{ currentPeriodEndsAt: null }, { currentPeriodEndsAt: { gt: now } }],
+            },
+          ],
+        },
+      }),
+      this.prisma.producerSubscription.count({
+        where: {
+          status: ProducerSubscriptionStatus.TRIAL,
+          trialEndsAt: { gt: now },
+          user: { role: UserRole.PRODUCER, isActive: true },
+        },
+      }),
+      this.prisma.producerSubscriptionPayment.findMany({
+        where: { createdAt: { gte: start, lt: end } },
+        select: { kind: true, amountCents: true, currency: true },
+      }),
+      this.prisma.auditLog.findMany({
+        where: {
+          action: 'PRODUCER_SUBSCRIPTION_STATUS_CHANGED',
+          createdAt: { gte: start, lt: end },
+        },
+        select: { metadata: true },
+      }),
+      this.prisma.user.groupBy({
+        by: ['countryCode', 'role'],
+        where: {
+          createdAt: { gte: start, lt: end },
+          role: { in: [UserRole.BUYER, UserRole.PRODUCER] },
+        },
+        _count: { _all: true },
+      }),
+    ]);
+    const countryTotals = new Map<string, { users: number; producers: number; buyers: number }>();
+    for (const row of usersByCountry) {
+      const countryCode = row.countryCode ?? 'unknown';
+      const totals = countryTotals.get(countryCode) ?? { users: 0, producers: 0, buyers: 0 };
+      totals.users += row._count._all;
+      if (row.role === UserRole.PRODUCER) totals.producers += row._count._all;
+      if (row.role === UserRole.BUYER) totals.buyers += row._count._all;
+      countryTotals.set(countryCode, totals);
+    }
     const churnEvents = statusEvents.filter((event) => {
       const metadata = event.metadata as Prisma.JsonObject | null;
       return metadata?.nextStatus === 'EXPIRED' || metadata?.nextStatus === 'CANCELLED';
@@ -279,6 +303,9 @@ export class AdminService {
       to,
       newUsers,
       newProducers,
+      countryStats: [...countryTotals.entries()]
+        .map(([countryCode, totals]) => ({ countryCode, ...totals }))
+        .sort((left, right) => right.users - left.users),
       activeSubscriptions,
       activeTrials,
       trialConversions: conversions.length,
