@@ -129,7 +129,8 @@ export class IdentityService {
     let username = await this.uniqueUsername(dto.displayName, email);
     let waitlistAccessEndsAt: Date | null = null;
     let user: User | null = null;
-    for (let attempt = 0; attempt < 4; attempt += 1) {
+    const maxRegistrationAttempts = 8;
+    for (let attempt = 0; attempt < maxRegistrationAttempts; attempt += 1) {
       try {
         user = await this.prisma.$transaction(
           async (transaction) => {
@@ -301,14 +302,24 @@ export class IdentityService {
         ) {
           throw new BadRequestException('Ya existe una cuenta con ese email');
         }
+        const serializationConflict = this.isPrismaErrorCode(error, 'P2034');
         const retryable =
-          this.isPrismaErrorCode(error, 'P2034') ||
+          serializationConflict ||
           fields.some((field) => field.includes('username') || field.includes('referralCode'));
-        if (!retryable || attempt === 3) throw error;
+        if (!retryable) throw error;
+        if (attempt === maxRegistrationAttempts - 1) {
+          if (serializationConflict) {
+            throw new ServiceUnavailableException(
+              'El registro está temporalmente ocupado. Probá nuevamente en unos segundos.',
+            );
+          }
+          throw error;
+        }
         if (fields.some((field) => field.includes('username'))) {
           username = await this.uniqueUsername(dto.displayName, email);
         }
-        await new Promise((resolve) => setTimeout(resolve, 20 * 2 ** attempt + randomInt(0, 40)));
+        const backoffMs = Math.min(500, 50 * 2 ** attempt) + randomInt(0, 75);
+        await new Promise((resolve) => setTimeout(resolve, backoffMs));
       }
     }
     if (!user) throw new ServiceUnavailableException('No se pudo completar el registro.');

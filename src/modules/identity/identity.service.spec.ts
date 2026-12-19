@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma, UserRole } from '@prisma/client';
 import { IdentityService } from './identity.service';
 
@@ -42,7 +42,7 @@ describe('IdentityService registration', () => {
       user: { findUnique: jest.fn().mockResolvedValue(null) },
       $transaction: jest.fn(async (callback: (tx: typeof transaction) => Promise<unknown>) => {
         transactionAttempts += 1;
-        if (transactionAttempts === 1) {
+        if (transactionAttempts < 8) {
           throw new Prisma.PrismaClientKnownRequestError('Serialization conflict', {
             code: 'P2034',
             clientVersion: 'test',
@@ -65,7 +65,32 @@ describe('IdentityService registration', () => {
       } as never),
     ).resolves.toEqual(sessionResult);
 
-    expect(transactionAttempts).toBe(2);
+    expect(transactionAttempts).toBe(8);
     expect(transaction.user.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns a retryable 503 when serialization conflicts exhaust the retry budget', async () => {
+    const conflict = () =>
+      new Prisma.PrismaClientKnownRequestError('Serialization conflict', {
+        code: 'P2034',
+        clientVersion: 'test',
+      });
+    const prisma = {
+      user: { findUnique: jest.fn().mockResolvedValue(null) },
+      $transaction: jest.fn().mockRejectedValue(conflict()),
+    };
+    const service = new IdentityService(prisma as never, {} as never, {} as never);
+
+    await expect(
+      service.register({
+        email: 'busy@example.com',
+        password: 'Password-123!',
+        displayName: 'Busy Producer',
+        role: UserRole.BUYER,
+        acceptedLegalDocuments: true,
+      } as never),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+
+    expect(prisma.$transaction).toHaveBeenCalledTimes(8);
   });
 });
