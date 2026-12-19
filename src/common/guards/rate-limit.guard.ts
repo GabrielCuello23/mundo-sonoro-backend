@@ -42,6 +42,8 @@ export class RateLimitGuard implements CanActivate {
     const method = request.method;
     if (method === 'POST' && path.endsWith('/assistant/messages'))
       return { name: 'assistant', limit: 15, windowSeconds: 60 };
+    if (method === 'POST' && path.endsWith('/support/reports'))
+      return { name: 'support-reports', limit: 10, windowSeconds: 600 };
     if (method === 'POST' && path.endsWith('/auth/register'))
       return { name: 'auth-register', limit: 30, windowSeconds: 900 };
     if (method === 'POST' && path.endsWith('/launch/waitlist'))
@@ -72,6 +74,8 @@ export class RateLimitGuard implements CanActivate {
       return { name: 'subscription-payment-create', limit: 10, windowSeconds: 60 };
     if (method === 'POST' && path.endsWith('/metrics/web-vitals'))
       return { name: 'web-vitals', limit: 120, windowSeconds: 60 };
+    if (method === 'POST' && path.endsWith('/producer-activity'))
+      return { name: 'producer-activity', limit: 120, windowSeconds: 60 };
     if (method === 'POST' && path.endsWith('/files/upload-intents'))
       return { name: 'file-upload-intent', limit: 30, windowSeconds: 60 };
     if (method === 'POST' && path.includes('/files/') && path.endsWith('/complete'))

@@ -8,12 +8,30 @@ const requiredInProduction = [
   'MERCADOPAGO_ENVIRONMENT',
 ];
 
+const requiredWhenReadyForProduction = [
+  'MERCADOPAGO_APP_ID',
+  'MERCADOPAGO_CLIENT_SECRET',
+  'MERCADOPAGO_PUBLIC_KEY',
+  'MERCADOPAGO_ACCESS_TOKEN',
+  'MERCADOPAGO_ENCRYPTION_KEY',
+  'MERCADOPAGO_WEBHOOK_URL',
+];
+
 export function validateEnvironment(config: Record<string, unknown>): Record<string, unknown> {
   const nodeEnv = String(config.NODE_ENV ?? 'development');
   const port = Number(config.PORT ?? 3000);
 
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('PORT debe ser un número entero entre 1 y 65535');
+  }
+
+  const sixMonthPromoProducerLimit = Number(config.SIX_MONTH_PROMO_PRODUCER_LIMIT ?? 200);
+  if (
+    !Number.isInteger(sixMonthPromoProducerLimit) ||
+    sixMonthPromoProducerLimit < 1 ||
+    sixMonthPromoProducerLimit > 500
+  ) {
+    throw new Error('SIX_MONTH_PROMO_PRODUCER_LIMIT debe ser un entero entre 1 y 500');
   }
 
   if (nodeEnv === 'production') {
@@ -52,5 +70,33 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     }
   }
 
-  return { ...config, PORT: port };
+  if (
+    String(config.READY_PROD ?? 'false')
+      .trim()
+      .toLowerCase() === 'true'
+  ) {
+    const missing = requiredWhenReadyForProduction.filter((key) => !config[key]);
+    if (missing.length > 0) {
+      throw new Error(`READY_PROD=true requiere configurar: ${missing.join(', ')}`);
+    }
+    try {
+      const webhook = new URL(String(config.MERCADOPAGO_WEBHOOK_URL));
+      if (webhook.protocol !== 'https:') throw new Error('unsupported protocol');
+    } catch {
+      throw new Error(
+        'MERCADOPAGO_WEBHOOK_URL debe ser una URL HTTPS válida cuando READY_PROD=true',
+      );
+    }
+    if (nodeEnv === 'production' && String(config.MERCADOPAGO_ENVIRONMENT) !== 'production') {
+      throw new Error(
+        'MERCADOPAGO_ENVIRONMENT debe ser production al habilitar READY_PROD en producción',
+      );
+    }
+  }
+
+  return {
+    ...config,
+    PORT: port,
+    SIX_MONTH_PROMO_PRODUCER_LIMIT: sixMonthPromoProducerLimit,
+  };
 }

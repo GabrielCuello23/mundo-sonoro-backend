@@ -158,6 +158,7 @@ enum NotificationType {
   OFFER_MESSAGE
   PRODUCER_INACTIVITY
   PRODUCER_BEAT_LIMIT_APPROACHING
+  SUPPORT_REPORT_UPDATED
 }
 
 enum BeatEventType {
@@ -170,6 +171,22 @@ enum BeatEventType {
   PURCHASE
   DOWNLOAD
   FREE_DOWNLOAD
+}
+
+enum ProducerActivityModule {
+  DASHBOARD
+  BEATS
+  DIGITAL_PRODUCTS
+  SERVICES
+  MEMBERSHIPS
+  OFFERS
+  ORDERS
+  PLAYLISTS
+  RANKINGS
+  LANDING
+  PROFILE
+  FILES
+  REWARDS
 }
 
 enum BeatFileRole {
@@ -353,23 +370,38 @@ model User {
   assistantConversations       AssistantConversation[]
   supportTickets               SupportTicket[]                @relation("SupportTicketReporter")
   legalConsents                LegalConsent[]
+  activityEvents               ProducerActivityEvent[]
 
   @@index([role])
   @@map("users")
 }
 
 model LaunchWaitlistEntry {
-  id           String            @id @default(uuid()) @db.Uuid
-  email        String            @unique @db.VarChar(320)
-  role         LaunchWaitlistRole
-  benefitCode  String?           @unique @db.VarChar(9)
-  notifiedAt   DateTime?
-  createdAt    DateTime           @default(now())
-  updatedAt    DateTime           @updatedAt
+  id          String             @id @default(uuid()) @db.Uuid
+  email       String             @unique @db.VarChar(320)
+  role        LaunchWaitlistRole
+  benefitCode String?            @unique @db.VarChar(9)
+  notifiedAt  DateTime?
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
 
   @@index([role, createdAt])
   @@index([createdAt])
   @@map("launch_waitlist_entries")
+}
+
+model ProducerActivityEvent {
+  id         String                 @id @default(uuid()) @db.Uuid
+  producerId String                 @db.Uuid
+  module     ProducerActivityModule
+  sessionId  String                 @db.VarChar(64)
+  createdAt  DateTime               @default(now())
+  producer   User                   @relation(fields: [producerId], references: [id], onDelete: Cascade)
+
+  @@index([producerId, createdAt(sort: Desc)])
+  @@index([module, createdAt])
+  @@index([sessionId, createdAt])
+  @@map("producer_activity_events")
 }
 
 model PlatformLaunchSettings {
@@ -381,26 +413,26 @@ model PlatformLaunchSettings {
 }
 
 model ProducerProspect {
-  id                   String                  @id @default(uuid()) @db.Uuid
-  sourceKey            String                  @unique @db.VarChar(180)
-  name                 String?                 @db.VarChar(180)
-  youtubeChannelUrl    String?                 @db.VarChar(500)
-  youtubeHandle        String?                 @db.VarChar(120)
-  latestVideoTitle     String?                 @db.VarChar(300)
-  latestVideoSourceUrl String?                 @db.VarChar(1000)
-  latestBeatVideoId    String?                 @db.VarChar(20)
+  id                    String                  @id @default(uuid()) @db.Uuid
+  sourceKey             String                  @unique @db.VarChar(180)
+  name                  String?                 @db.VarChar(180)
+  youtubeChannelUrl     String?                 @db.VarChar(500)
+  youtubeHandle         String?                 @db.VarChar(120)
+  latestVideoTitle      String?                 @db.VarChar(300)
+  latestVideoSourceUrl  String?                 @db.VarChar(1000)
+  latestBeatVideoId     String?                 @db.VarChar(20)
   latestBeatPublishedAt DateTime?
-  lastBeatCheckedAt    DateTime?
-  emails               String[]                @default([])
-  phoneNumbers         String[]                @default([])
-  socialLinks          Json?
-  websiteUrl           String?                 @db.VarChar(500)
-  notes                String?                 @db.VarChar(4000)
-  status               ProducerProspectStatus  @default(PENDING_REVIEW)
-  statusChangedAt      DateTime                @default(now())
-  createdAt            DateTime                @default(now())
-  updatedAt            DateTime                @updatedAt
-  videos               ProducerProspectVideo[]
+  lastBeatCheckedAt     DateTime?
+  emails                String[]                @default([])
+  phoneNumbers          String[]                @default([])
+  socialLinks           Json?
+  websiteUrl            String?                 @db.VarChar(500)
+  notes                 String?                 @db.VarChar(4000)
+  status                ProducerProspectStatus  @default(PENDING_REVIEW)
+  statusChangedAt       DateTime                @default(now())
+  createdAt             DateTime                @default(now())
+  updatedAt             DateTime                @updatedAt
+  videos                ProducerProspectVideo[]
 
   @@index([status, statusChangedAt])
   @@index([name])
@@ -434,10 +466,10 @@ enum YoutubeProspectSearchStatus {
 model YoutubeProspectSearch {
   id             String                      @id @default(uuid()) @db.Uuid
   beatType       String                      @db.VarChar(120)
-  dateFrom       DateTime                     @db.Date
-  dateTo         DateTime                     @db.Date
+  dateFrom       DateTime                    @db.Date
+  dateTo         DateTime                    @db.Date
   maxResults     Int
-  status         YoutubeProspectSearchStatus  @default(RUNNING)
+  status         YoutubeProspectSearchStatus @default(RUNNING)
   videosFound    Int                         @default(0)
   videosAdded    Int                         @default(0)
   producersAdded Int                         @default(0)
@@ -579,13 +611,14 @@ model LoginCode {
 }
 
 model AdminLoginChallenge {
-  id String @id @default(uuid()) @db.Uuid
-  userId String @db.Uuid
-  codeHash String @db.VarChar(255)
-  expiresAt DateTime
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @db.Uuid
+  codeHash   String    @db.VarChar(255)
+  expiresAt  DateTime
   consumedAt DateTime?
-  attempts Int @default(0)
-  createdAt DateTime @default(now())
+  attempts   Int       @default(0)
+  createdAt  DateTime  @default(now())
+
   @@index([expiresAt])
   @@map("admin_login_challenges")
 }
@@ -646,41 +679,41 @@ model FileAsset {
 }
 
 model Beat {
-  id                  String               @id @default(uuid()) @db.Uuid
-  ownerId             String               @db.Uuid
-  audioAssetId        String               @unique @db.Uuid
-  coverAssetId        String?              @unique @db.Uuid
-  title               String               @db.VarChar(160)
-  minimumPriceCents   Int?
-  description         String?              @db.Text
-  tags                String[]
-  genre               String?              @db.VarChar(80)
-  mood                String?              @db.VarChar(80)
-  bpm                 Int?
-  musicalKey          String?              @db.VarChar(20)
-  status              BeatStatus           @default(DRAFT)
-  freeDownloadEnabled Boolean              @default(false)
-  freeDownloadMode    FreeDownloadMode     @default(PERSONAL)
-  exclusiveSoldAt     DateTime?
-  exclusiveReservedOrderId String? @db.Uuid
-  exclusiveReservation Order? @relation("ExclusiveReservation", fields: [exclusiveReservedOrderId], references: [id], onDelete: Restrict)
-  scheduledAt         DateTime?
-  createdAt           DateTime             @default(now())
-  updatedAt           DateTime             @updatedAt
-  owner               User                 @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  audioAsset          FileAsset            @relation("BeatAudio", fields: [audioAssetId], references: [id], onDelete: Restrict)
-  coverAsset          FileAsset?           @relation("BeatCover", fields: [coverAssetId], references: [id], onDelete: SetNull)
-  licenses            BeatLicense[]
-  orderItems          OrderItem[]
-  likes               BeatLike[]
-  freeDownloadLeads   FreeDownloadLead[]
-  bundleItems         ProducerBundleItem[]
-  couponItems         CouponBeat[]
-  files               BeatFile[]
-  events              BeatEvent[]
-  comments            BeatComment[]
-  playlistItems       PlaylistItem[]
-  offers              Offer[]
+  id                       String               @id @default(uuid()) @db.Uuid
+  ownerId                  String               @db.Uuid
+  audioAssetId             String               @unique @db.Uuid
+  coverAssetId             String?              @unique @db.Uuid
+  title                    String               @db.VarChar(160)
+  minimumPriceCents        Int?
+  description              String?              @db.Text
+  tags                     String[]
+  genre                    String?              @db.VarChar(80)
+  mood                     String?              @db.VarChar(80)
+  bpm                      Int?
+  musicalKey               String?              @db.VarChar(20)
+  status                   BeatStatus           @default(DRAFT)
+  freeDownloadEnabled      Boolean              @default(false)
+  freeDownloadMode         FreeDownloadMode     @default(PERSONAL)
+  exclusiveSoldAt          DateTime?
+  exclusiveReservedOrderId String?              @db.Uuid
+  exclusiveReservation     Order?               @relation("ExclusiveReservation", fields: [exclusiveReservedOrderId], references: [id], onDelete: Restrict)
+  scheduledAt              DateTime?
+  createdAt                DateTime             @default(now())
+  updatedAt                DateTime             @updatedAt
+  owner                    User                 @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  audioAsset               FileAsset            @relation("BeatAudio", fields: [audioAssetId], references: [id], onDelete: Restrict)
+  coverAsset               FileAsset?           @relation("BeatCover", fields: [coverAssetId], references: [id], onDelete: SetNull)
+  licenses                 BeatLicense[]
+  orderItems               OrderItem[]
+  likes                    BeatLike[]
+  freeDownloadLeads        FreeDownloadLead[]
+  bundleItems              ProducerBundleItem[]
+  couponItems              CouponBeat[]
+  files                    BeatFile[]
+  events                   BeatEvent[]
+  comments                 BeatComment[]
+  playlistItems            PlaylistItem[]
+  offers                   Offer[]
 
   @@index([ownerId, status, createdAt])
   @@index([status, scheduledAt])
@@ -843,13 +876,13 @@ model DigitalProductPurchase {
 }
 
 model DigitalPurchaseFile {
-  id           String @id @default(uuid()) @db.Uuid
-  purchaseId   String @db.Uuid
-  assetId      String @db.Uuid
+  id           String                 @id @default(uuid()) @db.Uuid
+  purchaseId   String                 @db.Uuid
+  assetId      String                 @db.Uuid
   label        String?
-  originalName String @db.VarChar(255)
-  purchase DigitalProductPurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
-  asset FileAsset @relation(fields: [assetId], references: [id], onDelete: Restrict)
+  originalName String                 @db.VarChar(255)
+  purchase     DigitalProductPurchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  asset        FileAsset              @relation(fields: [assetId], references: [id], onDelete: Restrict)
 
   @@unique([purchaseId, assetId])
   @@index([assetId])
@@ -857,9 +890,10 @@ model DigitalPurchaseFile {
 }
 
 model StorageDeletionJob {
-  objectKey String @id @db.VarChar(512)
+  objectKey   String   @id @db.VarChar(512)
   availableAt DateTime @default(now())
-  createdAt DateTime @default(now())
+  createdAt   DateTime @default(now())
+
   @@index([availableAt])
   @@map("storage_deletion_jobs")
 }
@@ -1300,39 +1334,39 @@ model LicensePresetItem {
 }
 
 model Order {
-  id                   String              @id @default(uuid()) @db.Uuid
-  buyerId              String?             @db.Uuid
-  buyerEmail           String              @db.VarChar(320)
-  currency             String              @default("ARS") @db.VarChar(3)
-  totalCents           Int
-  subtotalCents        Int                 @default(0)
-  discountCents        Int                 @default(0)
-  couponId             String?             @db.Uuid
-  couponRedemptionReserved Boolean @default(false)
-  couponRedemptionCounted Boolean @default(false)
-  bundleId             String?             @db.Uuid
-  referralCode         String?             @db.VarChar(32)
-  referralProducerId   String?             @db.Uuid
-  offerId              String?             @unique @db.Uuid
-  status               OrderStatus         @default(PENDING)
-  externalReference    String              @unique @db.VarChar(120)
-  idempotencyKey       String?             @unique @db.VarChar(128)
-  guestAccessTokenHash String?             @unique @db.VarChar(64)
+  id                        String              @id @default(uuid()) @db.Uuid
+  buyerId                   String?             @db.Uuid
+  buyerEmail                String              @db.VarChar(320)
+  currency                  String              @default("ARS") @db.VarChar(3)
+  totalCents                Int
+  subtotalCents             Int                 @default(0)
+  discountCents             Int                 @default(0)
+  couponId                  String?             @db.Uuid
+  couponRedemptionReserved  Boolean             @default(false)
+  couponRedemptionCounted   Boolean             @default(false)
+  bundleId                  String?             @db.Uuid
+  referralCode              String?             @db.VarChar(32)
+  referralProducerId        String?             @db.Uuid
+  offerId                   String?             @unique @db.Uuid
+  status                    OrderStatus         @default(PENDING)
+  externalReference         String              @unique @db.VarChar(120)
+  idempotencyKey            String?             @unique @db.VarChar(128)
+  guestAccessTokenHash      String?             @unique @db.VarChar(64)
   guestAccessTokenExpiresAt DateTime?
-  receiptEmailSentAt   DateTime?
-  receiptLanguage      String              @default("es") @db.VarChar(2)
-  createdAt            DateTime            @default(now())
-  updatedAt            DateTime            @updatedAt
-  buyer                User?               @relation("BuyerOrders", fields: [buyerId], references: [id], onDelete: SetNull)
-  items                OrderItem[]
-  payments             Payment[]
-  afterSalesCases      AfterSalesCase[]
-  coupon               Coupon?             @relation(fields: [couponId], references: [id], onDelete: SetNull)
-  bundle               ProducerBundle?     @relation(fields: [bundleId], references: [id], onDelete: SetNull)
-  referralProducer     User?               @relation("ReferralProducer", fields: [referralProducerId], references: [id], onDelete: SetNull)
-  offer                Offer?              @relation(fields: [offerId], references: [id], onDelete: SetNull)
-  rewardTransactions   RewardTransaction[]
-  exclusiveReservations Beat[] @relation("ExclusiveReservation")
+  receiptEmailSentAt        DateTime?
+  receiptLanguage           String              @default("es") @db.VarChar(2)
+  createdAt                 DateTime            @default(now())
+  updatedAt                 DateTime            @updatedAt
+  buyer                     User?               @relation("BuyerOrders", fields: [buyerId], references: [id], onDelete: SetNull)
+  items                     OrderItem[]
+  payments                  Payment[]
+  afterSalesCases           AfterSalesCase[]
+  coupon                    Coupon?             @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  bundle                    ProducerBundle?     @relation(fields: [bundleId], references: [id], onDelete: SetNull)
+  referralProducer          User?               @relation("ReferralProducer", fields: [referralProducerId], references: [id], onDelete: SetNull)
+  offer                     Offer?              @relation(fields: [offerId], references: [id], onDelete: SetNull)
+  rewardTransactions        RewardTransaction[]
+  exclusiveReservations     Beat[]              @relation("ExclusiveReservation")
 
   @@index([buyerId, createdAt])
   @@index([buyerEmail, createdAt])
@@ -1609,7 +1643,7 @@ model ProducerSubscription {
   freeAccessBeatLimit       Int?
   currentPeriodStartedAt    DateTime?
   currentPeriodEndsAt       DateTime?
-  monthlyPriceCents         Int                        @default(100)
+  monthlyPriceCents         Int                        @default(510000)
   currency                  String                     @default("ARS") @db.VarChar(3)
   providerPaymentId         String?                    @unique @db.VarChar(120)
   providerOrderId           String?                    @unique @db.VarChar(120)
@@ -1662,10 +1696,10 @@ model ProducerSubscriptionTicket {
 }
 
 model ProducerSubscriptionSettings {
-  id                 Int      @id @default(1)
-  freeAccessBeatLimit Int     @default(20)
-  createdAt          DateTime @default(now())
-  updatedAt          DateTime @updatedAt
+  id                  Int      @id @default(1)
+  freeAccessBeatLimit Int      @default(20)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
   @@map("producer_subscription_settings")
 }
@@ -1778,21 +1812,28 @@ model AssistantMessage {
 }
 
 model SupportTicket {
-  id             String                 @id @default(uuid()) @db.Uuid
-  reporterId     String                 @db.Uuid
-  conversationId String?                @db.Uuid
-  title          String                 @db.VarChar(180)
-  description    String                 @db.Text
-  pagePath       String?                @db.VarChar(300)
-  status         String                 @default("OPEN") @db.VarChar(24)
-  priority       String                 @default("NORMAL") @db.VarChar(24)
-  createdAt      DateTime               @default(now())
-  updatedAt      DateTime               @updatedAt
-  reporter       User                   @relation("SupportTicketReporter", fields: [reporterId], references: [id], onDelete: Cascade)
-  conversation   AssistantConversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  id               String                 @id @default(uuid()) @db.Uuid
+  reporterId       String                 @db.Uuid
+  conversationId   String?                @db.Uuid
+  kind             String                 @default("GENERAL") @db.VarChar(24)
+  reporterLanguage String                 @default("es") @db.VarChar(5)
+  title            String                 @db.VarChar(180)
+  description      String                 @db.Text
+  pagePath         String?                @db.VarChar(300)
+  status           String                 @default("OPEN") @db.VarChar(24)
+  priority         String                 @default("NORMAL") @db.VarChar(24)
+  selectedChannels String[]               @default([])
+  reportQuality    Int?
+  responseMessage  String?                @db.Text
+  respondedAt      DateTime?
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+  reporter         User                   @relation("SupportTicketReporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  conversation     AssistantConversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
 
   @@index([reporterId, createdAt])
   @@index([status, priority, createdAt])
+  @@index([kind, status, createdAt])
   @@map("support_tickets")
 }
 

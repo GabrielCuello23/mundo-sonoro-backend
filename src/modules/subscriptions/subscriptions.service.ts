@@ -17,7 +17,13 @@ import { randomInt } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service';
 import { RedeemSubscriptionTicketDto } from './dto/redeem-subscription-ticket.dto';
 import { ListSubscriptionTicketsDto } from './dto/list-subscription-tickets.dto';
-import { addCalendarMonths } from './subscription-ticket.utils';
+import {
+  addCalendarMonths,
+  PRODUCER_PLAN_PRICES,
+  PRODUCER_MONTHLY_PRICE_CENTS,
+  PRODUCER_PRO_PRICE_CENTS,
+} from './subscription-ticket.utils';
+export { PRODUCER_PLAN_PRICES } from './subscription-ticket.utils';
 import { IdentityService } from '../identity/identity.service';
 import { NotificationsService } from '../notifications/notifications.service';
 
@@ -25,14 +31,7 @@ export const PRODUCER_TRIAL_DAYS = 7;
 export const PRODUCER_TRIAL_BEAT_LIMIT = 10;
 export const PRODUCER_FREE_ACCESS_BEAT_LIMIT = 20;
 export const MAX_PRODUCER_FREE_ACCESS_BEAT_LIMIT = 10_000;
-export const PRODUCER_MONTHLY_PRICE_CENTS = 100;
-export const PRODUCER_PRO_PRICE_CENTS = 100;
 export const PRODUCER_MONTHLY_CURRENCY = 'ARS';
-
-export const PRODUCER_PLAN_PRICES = {
-  [ProducerPlan.MONTHLY]: PRODUCER_MONTHLY_PRICE_CENTS,
-  [ProducerPlan.PRO]: PRODUCER_PRO_PRICE_CENTS,
-} as const;
 
 const SUBSCRIPTION_TICKET_MIN = 100_000_000;
 const SUBSCRIPTION_TICKET_MAX = 1_000_000_000;

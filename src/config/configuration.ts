@@ -56,6 +56,7 @@ export default () => ({
   },
   launch: {
     at: process.env.PLATFORM_LAUNCH_AT,
+    sixMonthPromoProducerLimit: Number(process.env.SIX_MONTH_PROMO_PRODUCER_LIMIT ?? 200),
   },
   operations: { alertEmail: process.env.OPS_ALERT_EMAIL },
   r2: {

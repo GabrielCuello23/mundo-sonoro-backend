@@ -32,6 +32,8 @@ import { MembershipsModule } from './modules/memberships/memberships.module';
 import { AssistantModule } from './modules/assistant/assistant.module';
 import { LandingRecommendationsModule } from './modules/landing-recommendations/landing-recommendations.module';
 import { LaunchModule } from './modules/launch/launch.module';
+import { ProducerActivityModule } from './modules/producer-activity/producer-activity.module';
+import { SupportReportsModule } from './modules/support-reports/support-reports.module';
 
 @Module({
   imports: [
@@ -64,6 +66,8 @@ import { LaunchModule } from './modules/launch/launch.module';
     AssistantModule,
     LandingRecommendationsModule,
     LaunchModule,
+    ProducerActivityModule,
+    SupportReportsModule,
   ],
   providers: [
     RedisRateLimitService,

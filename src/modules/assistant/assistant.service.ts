@@ -208,7 +208,13 @@ export class AssistantService {
         'fehler',
       ])
     ) {
-      return this.createTicket(user, content, language, pagePath, conversationId);
+      if (!this.hasResource(user.role, 'bugReports')) {
+        return { content: this.t(language, 'noAccess') };
+      }
+      return {
+        content: this.t(language, 'bugReportRedirect'),
+        action: { type: 'navigate', path: '/bug-reports' },
+      };
     }
 
     if (
@@ -798,6 +804,7 @@ export class AssistantService {
         'settings',
         'profile',
         'licenses',
+        'bugReports',
       ],
       ADMIN: [
         'dashboard',
@@ -832,8 +839,9 @@ export class AssistantService {
         'profile',
         'licenses',
         'landing',
+        'bugReports',
       ],
-      BUYER: ['dashboard', 'profile', 'purchases', 'offers', 'playlists', 'rankings'],
+      BUYER: ['dashboard', 'profile', 'purchases', 'offers', 'playlists', 'rankings', 'bugReports'],
     };
     return access[role].includes(resource);
   }
@@ -983,29 +991,6 @@ export class AssistantService {
     return null;
   }
 
-  private async createTicket(
-    user: PublicUser,
-    content: string,
-    language: AssistantLanguage,
-    pagePath?: string,
-    conversationId?: string,
-  ): Promise<AssistantResult> {
-    const ticket = await this.prisma.supportTicket.create({
-      data: {
-        reporterId: user.id,
-        conversationId,
-        title: content.slice(0, 180),
-        description: `Reporte creado desde el asistente.\n\n${content}`,
-        pagePath: pagePath?.slice(0, 300),
-      },
-    });
-    return {
-      content: this.t(language, 'ticketDone', ticket.id.slice(0, 8)),
-      action: { type: 'ticket', id: ticket.id },
-      metadata: { ticketId: ticket.id, status: ticket.status },
-    };
-  }
-
   private async askModel(
     user: PublicUser,
     language: AssistantLanguage,
@@ -1114,6 +1099,7 @@ export class AssistantService {
         licenseHelp:
           'Podés explorar beats y revisar sus licencias desde el catálogo o tus playlists.',
         planHelp: 'La suscripción y el estado del plan se gestionan desde tu perfil.',
+        bugReportRedirect: 'Abrí Reportar error para enviar el reporte y elegir cómo compartirlo.',
         ticketDone: `Abrí el reporte #${values[0]}. Soporte ya puede revisarlo; si querés, agregá más detalles en este chat.`,
         fallback:
           'Puedo llevarte a cualquier módulo disponible para tu tipo de usuario o responder consultas sobre sus datos. Por ejemplo: “llevame a Playlists” o “dame el ranking actual”. También puedo ayudarte con tu perfil, gustos musicales y reportes de errores.',
@@ -1146,6 +1132,7 @@ export class AssistantService {
         licenseHelp:
           'You can explore beats and review their licenses from the catalog or your playlists.',
         planHelp: 'Your subscription and plan status are managed from your profile.',
+        bugReportRedirect: 'Open Report errors to send your report and choose how to share it.',
         ticketDone: `I opened report #${values[0]}. Support can review it now; you can add more details in this chat.`,
         fallback:
           'I can open any module available to your user role or answer questions about its data. Try “take me to Playlists” or “show me the current ranking”. I can also help with your profile, preferences and error reports.',
@@ -1175,6 +1162,8 @@ export class AssistantService {
         publishHelp: 'Abra o catálogo, envie o áudio, complete os dados e escolha as licenças.',
         licenseHelp: 'Explore beats e licenças no catálogo ou nas playlists.',
         planHelp: 'Seu plano é gerenciado no perfil.',
+        bugReportRedirect:
+          'Abra Reportar erro para enviar o relatório e escolher como compartilhá-lo.',
         ticketDone: `Abri o chamado #${values[0]}.`,
         fallback:
           'Posso abrir qualquer módulo disponível para o seu tipo de usuário ou responder perguntas sobre os dados dele. Experimente “abra Playlists” ou “mostre o ranking atual”. Também posso ajudar com seu perfil e preferências.',
@@ -1203,6 +1192,8 @@ export class AssistantService {
         publishHelp: 'Apri il catalogo, carica l’audio, completa i dati e scegli le licenze.',
         licenseHelp: 'Esplora beat e licenze dal catalogo o dalle playlist.',
         planHelp: 'Il piano si gestisce dal profilo.',
+        bugReportRedirect:
+          'Apri Segnala un errore per inviare la segnalazione e scegliere come condividerla.',
         ticketDone: `Ho aperto il report #${values[0]}.`,
         fallback:
           'Posso aprire qualsiasi modulo disponibile per il tuo tipo di utente o rispondere a domande sui suoi dati. Prova “apri Playlist” o “mostra la classifica attuale”. Posso anche aiutarti con il profilo e le preferenze.',
@@ -1232,6 +1223,8 @@ export class AssistantService {
           'Öffne den Katalog, lade das Audio hoch, ergänze die Daten und wähle Lizenzen.',
         licenseHelp: 'Erkunde Beats und Lizenzen im Katalog oder in Playlists.',
         planHelp: 'Dein Tarif wird im Profil verwaltet.',
+        bugReportRedirect:
+          'Öffne Fehler melden, um den Bericht zu senden und die Apps zum Teilen auszuwählen.',
         ticketDone: `Ich habe den Bericht #${values[0]} eröffnet.`,
         fallback:
           'Ich kann jedes Modul öffnen, das für deine Benutzerrolle verfügbar ist, oder Fragen zu dessen Daten beantworten. Frage zum Beispiel „Öffne Playlists“ oder „Zeige die aktuelle Rangliste“. Ich helfe auch bei Profil und Einstellungen.',
@@ -1261,6 +1254,8 @@ export class AssistantService {
           'Ouvrez le catalogue, importez l’audio, complétez les données et choisissez les licences.',
         licenseHelp: 'Explorez les beats et les licences dans le catalogue ou les playlists.',
         planHelp: 'Votre formule se gère depuis le profil.',
+        bugReportRedirect:
+          'Ouvrez Signaler une erreur pour envoyer le rapport et choisir comment le partager.',
         ticketDone: `J’ai ouvert le rapport #${values[0]}.`,
         fallback:
           'Je peux ouvrir tout module disponible pour votre rôle ou répondre aux questions sur ses données. Essayez « ouvrir Playlists » ou « donner le classement actuel ». Je peux aussi vous aider avec votre profil et vos préférences.',

@@ -165,7 +165,7 @@ export class LaunchService {
     const launchAt =
       configuredDate && !Number.isNaN(configuredDate.getTime())
         ? configuredDate
-        : new Date(`${new Date().getUTCFullYear()}-12-20T00:00:00.000Z`);
+        : new Date('2027-01-04T00:00:00.000Z');
     return this.prisma.platformLaunchSettings.upsert({
       where: { id: 'global' },
       update: {},

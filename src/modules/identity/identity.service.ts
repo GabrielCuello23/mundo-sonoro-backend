@@ -37,7 +37,10 @@ import { createEmailVerificationEmail } from './email-templates/email-verificati
 import { createFreeAccessGrantedEmail } from './email-templates/free-access-granted-email';
 import { FilesService } from '../files/files.service';
 import { createReferralCode } from '../rewards/reward-code';
-import { addCalendarMonths } from '../subscriptions/subscription-ticket.utils';
+import {
+  addCalendarMonths,
+  PRODUCER_PLAN_PRICES,
+} from '../subscriptions/subscription-ticket.utils';
 
 const sessionUserSelect = {
   id: true,
@@ -122,158 +125,191 @@ export class IdentityService {
         'El código de productor solo puede usarse en una cuenta de productor.',
       );
     }
-    const username = await this.uniqueUsername(dto.displayName, email);
+    let username = await this.uniqueUsername(dto.displayName, email);
     let waitlistAccessEndsAt: Date | null = null;
-    const user = await this.prisma.$transaction(
-      async (transaction) => {
-        const accountCount = await transaction.user.count({
-          where: { role: { in: [UserRole.BUYER, UserRole.PRODUCER] } },
-        });
-        if (accountCount >= BETA_ACCOUNT_LIMIT) {
-          throw new BadRequestException('La beta está llena. Alcanzamos el límite de 500 cuentas.');
-        }
-        const waitlistEntry = await transaction.launchWaitlistEntry.findUnique({
-          where: { email },
-          select: { role: true, benefitCode: true },
-        });
-        if (ticketCode && waitlistEntry?.benefitCode && ticketCode !== waitlistEntry.benefitCode) {
-          throw new BadRequestException('El código no corresponde al email de la lista de espera.');
-        }
-        // New waitlist producers receive a one-time ticket by email. The fallback
-        // keeps the original benefit for entries created before ticket issuance
-        // was introduced, when no code is stored yet.
-        const waitlistFreeMonths =
-          waitlistEntry?.role === LaunchWaitlistRole.PRODUCER && !waitlistEntry.benefitCode
-            ? 6
-            : null;
-        const ticket = ticketCode
-          ? await transaction.producerSubscriptionTicket.findUnique({
-              where: { code: ticketCode },
-            })
-          : null;
-        if (ticketCode && !ticket) {
-          throw new BadRequestException('El código no existe o no es válido.');
-        }
-        if (ticket?.usedAt) throw new BadRequestException('Este código ya fue utilizado.');
-        if (ticket?.accessDurationMonths === 6) {
-          const producerCount = await transaction.user.count({
-            where: { role: UserRole.PRODUCER },
-          });
-          if (producerCount >= 200) {
-            throw new BadRequestException({
-              code: 'SIX_MONTH_PROMO_LIMIT_REACHED',
-              message: 'SIX_MONTH_PROMO_LIMIT_REACHED',
+    let user: User | null = null;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        user = await this.prisma.$transaction(
+          async (transaction) => {
+            const accountCount = await transaction.user.count({
+              where: { role: { in: [UserRole.BUYER, UserRole.PRODUCER] } },
             });
-          }
-        }
-        const createdUser = await transaction.user.create({
-          data: {
-            email,
-            username,
-            displayName: dto.displayName.trim(),
-            role: nextRole,
-            referralCode: nextRole === UserRole.PRODUCER ? createReferralCode() : undefined,
-            musicPreferences: this.normalizeMusicPreferences(dto.musicPreferences ?? []),
-            surpriseMe: dto.surpriseMe ?? false,
-            emailVerifiedAt: null,
-            identities: {
-              create: {
-                provider: AuthProvider.PASSWORD,
-                providerAccountId: email,
-                providerEmail: email,
-                passwordHash,
+            if (accountCount >= BETA_ACCOUNT_LIMIT) {
+              throw new BadRequestException(
+                'La beta está llena. Alcanzamos el límite de 500 cuentas.',
+              );
+            }
+            const waitlistEntry = await transaction.launchWaitlistEntry.findUnique({
+              where: { email },
+              select: { role: true, benefitCode: true },
+            });
+            if (
+              ticketCode &&
+              waitlistEntry?.benefitCode &&
+              ticketCode !== waitlistEntry.benefitCode
+            ) {
+              throw new BadRequestException(
+                'El código no corresponde al email de la lista de espera.',
+              );
+            }
+            // New waitlist producers receive a one-time ticket by email. The fallback
+            // keeps the original benefit for entries created before ticket issuance
+            // was introduced, when no code is stored yet.
+            const waitlistFreeMonths =
+              waitlistEntry?.role === LaunchWaitlistRole.PRODUCER && !waitlistEntry.benefitCode
+                ? 6
+                : null;
+            const ticket = ticketCode
+              ? await transaction.producerSubscriptionTicket.findUnique({
+                  where: { code: ticketCode },
+                })
+              : null;
+            if (ticketCode && !ticket) {
+              throw new BadRequestException('El código no existe o no es válido.');
+            }
+            if (ticket?.usedAt) throw new BadRequestException('Este código ya fue utilizado.');
+            if (ticket?.accessDurationMonths === 6) {
+              const producerCount = await transaction.user.count({
+                where: { role: UserRole.PRODUCER },
+              });
+              const sixMonthPromoProducerLimit =
+                this.config.get<number>('launch.sixMonthPromoProducerLimit') ?? 200;
+              if (producerCount >= sixMonthPromoProducerLimit) {
+                throw new BadRequestException({
+                  code: 'SIX_MONTH_PROMO_LIMIT_REACHED',
+                  message: 'SIX_MONTH_PROMO_LIMIT_REACHED',
+                });
+              }
+            }
+            const createdUser = await transaction.user.create({
+              data: {
+                email,
+                username,
+                displayName: dto.displayName.trim(),
+                role: nextRole,
+                referralCode: nextRole === UserRole.PRODUCER ? createReferralCode() : undefined,
+                musicPreferences: this.normalizeMusicPreferences(dto.musicPreferences ?? []),
+                surpriseMe: dto.surpriseMe ?? false,
+                emailVerifiedAt: null,
+                identities: {
+                  create: {
+                    provider: AuthProvider.PASSWORD,
+                    providerAccountId: email,
+                    providerEmail: email,
+                    passwordHash,
+                  },
+                },
               },
-            },
+            });
+
+            if (createdUser.role === UserRole.PRODUCER) {
+              const startedAt = new Date();
+              const trialEndsAt = new Date(startedAt.getTime() + 7 * 24 * 60 * 60 * 1000);
+              const freeAccessEndsAt = ticket
+                ? addCalendarMonths(startedAt, ticket.accessDurationMonths)
+                : waitlistFreeMonths
+                  ? addCalendarMonths(startedAt, waitlistFreeMonths)
+                  : null;
+              const freeAccessBeatLimit = ticket
+                ? ticket.beatLimit
+                : waitlistFreeMonths
+                  ? (
+                      await transaction.producerSubscriptionSettings.upsert({
+                        where: { id: 1 },
+                        update: {},
+                        create: { id: 1, freeAccessBeatLimit: 20 },
+                        select: { freeAccessBeatLimit: true },
+                      })
+                    ).freeAccessBeatLimit
+                  : null;
+              if (waitlistFreeMonths && !ticket) waitlistAccessEndsAt = freeAccessEndsAt;
+              const subscription = await transaction.producerSubscription.create({
+                data: {
+                  userId: createdUser.id,
+                  status:
+                    ticket || waitlistFreeMonths
+                      ? ProducerSubscriptionStatus.ACTIVE
+                      : ProducerSubscriptionStatus.TRIAL,
+                  plan: ticket?.plan ?? ProducerPlan.MONTHLY,
+                  trialStartedAt: startedAt,
+                  trialEndsAt: ticket || waitlistFreeMonths ? startedAt : trialEndsAt,
+                  freeAccessEndsAt: freeAccessEndsAt ?? undefined,
+                  freeAccessBeatLimit: freeAccessBeatLimit ?? undefined,
+                  currentPeriodStartedAt: ticket || waitlistFreeMonths ? startedAt : undefined,
+                  currentPeriodEndsAt: freeAccessEndsAt ?? undefined,
+                  monthlyPriceCents: PRODUCER_PLAN_PRICES[ticket?.plan ?? ProducerPlan.MONTHLY],
+                  currency: 'ARS',
+                  lastPaymentStatus: ticket
+                    ? 'free_ticket'
+                    : waitlistFreeMonths
+                      ? 'free_waitlist'
+                      : undefined,
+                  lastPaymentAt: ticket || waitlistFreeMonths ? startedAt : undefined,
+                  lastPaymentRaw: ticket
+                    ? { source: 'registration_ticket' }
+                    : waitlistFreeMonths
+                      ? { source: 'launch_waitlist' }
+                      : undefined,
+                },
+              });
+
+              if (ticket) {
+                const claimed = await transaction.producerSubscriptionTicket.updateMany({
+                  where: { id: ticket.id, usedAt: null },
+                  data: { usedAt: startedAt, usedById: createdUser.id },
+                });
+                if (claimed.count !== 1)
+                  throw new BadRequestException('Este código ya fue utilizado.');
+                await transaction.producerSubscription.update({
+                  where: { id: subscription.id },
+                  data: { lastPaymentRaw: { source: 'registration_ticket', ticketId: ticket.id } },
+                });
+              }
+            }
+
+            await transaction.legalConsent.createMany({
+              data: [
+                {
+                  userId: createdUser.id,
+                  document: LegalDocumentType.TERMS,
+                  version: LEGAL_DOCUMENT_VERSIONS.terms,
+                  ipAddress: context?.ipAddress,
+                  userAgent: context?.userAgent,
+                },
+                {
+                  userId: createdUser.id,
+                  document: LegalDocumentType.PRIVACY,
+                  version: LEGAL_DOCUMENT_VERSIONS.privacy,
+                  ipAddress: context?.ipAddress,
+                  userAgent: context?.userAgent,
+                },
+              ],
+            });
+
+            return createdUser;
           },
-        });
-
-        if (createdUser.role === UserRole.PRODUCER) {
-          const startedAt = new Date();
-          const trialEndsAt = new Date(startedAt.getTime() + 7 * 24 * 60 * 60 * 1000);
-          const freeAccessEndsAt = ticket
-            ? addCalendarMonths(startedAt, ticket.accessDurationMonths)
-            : waitlistFreeMonths
-              ? addCalendarMonths(startedAt, waitlistFreeMonths)
-              : null;
-          const freeAccessBeatLimit = ticket
-            ? ticket.beatLimit
-            : waitlistFreeMonths
-              ? (
-                  await transaction.producerSubscriptionSettings.upsert({
-                    where: { id: 1 },
-                    update: {},
-                    create: { id: 1, freeAccessBeatLimit: 20 },
-                    select: { freeAccessBeatLimit: true },
-                  })
-                ).freeAccessBeatLimit
-              : null;
-          if (waitlistFreeMonths && !ticket) waitlistAccessEndsAt = freeAccessEndsAt;
-          const subscription = await transaction.producerSubscription.create({
-            data: {
-              userId: createdUser.id,
-              status:
-                ticket || waitlistFreeMonths
-                  ? ProducerSubscriptionStatus.ACTIVE
-                  : ProducerSubscriptionStatus.TRIAL,
-              plan: ticket?.plan ?? ProducerPlan.MONTHLY,
-              trialStartedAt: startedAt,
-              trialEndsAt: ticket || waitlistFreeMonths ? startedAt : trialEndsAt,
-              freeAccessEndsAt: freeAccessEndsAt ?? undefined,
-              freeAccessBeatLimit: freeAccessBeatLimit ?? undefined,
-              currentPeriodStartedAt: ticket || waitlistFreeMonths ? startedAt : undefined,
-              currentPeriodEndsAt: freeAccessEndsAt ?? undefined,
-              monthlyPriceCents: 100,
-              currency: 'ARS',
-              lastPaymentStatus: ticket
-                ? 'free_ticket'
-                : waitlistFreeMonths
-                  ? 'free_waitlist'
-                  : undefined,
-              lastPaymentAt: ticket || waitlistFreeMonths ? startedAt : undefined,
-              lastPaymentRaw: ticket
-                ? { source: 'registration_ticket' }
-                : waitlistFreeMonths
-                  ? { source: 'launch_waitlist' }
-                  : undefined,
-            },
-          });
-
-          if (ticket) {
-            const claimed = await transaction.producerSubscriptionTicket.updateMany({
-              where: { id: ticket.id, usedAt: null },
-              data: { usedAt: startedAt, usedById: createdUser.id },
-            });
-            if (claimed.count !== 1) throw new BadRequestException('Este código ya fue utilizado.');
-            await transaction.producerSubscription.update({
-              where: { id: subscription.id },
-              data: { lastPaymentRaw: { source: 'registration_ticket', ticketId: ticket.id } },
-            });
-          }
+          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+        );
+        break;
+      } catch (error) {
+        const fields = this.prismaUniqueConstraintFields(error);
+        if (
+          fields.some((field) => field.includes('email') || field.includes('providerAccountId'))
+        ) {
+          throw new BadRequestException('Ya existe una cuenta con ese email');
         }
-
-        await transaction.legalConsent.createMany({
-          data: [
-            {
-              userId: createdUser.id,
-              document: LegalDocumentType.TERMS,
-              version: LEGAL_DOCUMENT_VERSIONS.terms,
-              ipAddress: context?.ipAddress,
-              userAgent: context?.userAgent,
-            },
-            {
-              userId: createdUser.id,
-              document: LegalDocumentType.PRIVACY,
-              version: LEGAL_DOCUMENT_VERSIONS.privacy,
-              ipAddress: context?.ipAddress,
-              userAgent: context?.userAgent,
-            },
-          ],
-        });
-
-        return createdUser;
-      },
-      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
-    );
+        const retryable =
+          this.isPrismaErrorCode(error, 'P2034') ||
+          fields.some((field) => field.includes('username') || field.includes('referralCode'));
+        if (!retryable || attempt === 3) throw error;
+        if (fields.some((field) => field.includes('username'))) {
+          username = await this.uniqueUsername(dto.displayName, email);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20 * 2 ** attempt + randomInt(0, 40)));
+      }
+    }
+    if (!user) throw new ServiceUnavailableException('No se pudo completar el registro.');
 
     if (waitlistAccessEndsAt) {
       void this.sendFreeAccessGrantedEmail(user.email, user.displayName, 6, waitlistAccessEndsAt);
@@ -598,7 +634,7 @@ export class IdentityService {
                 freeAccessBeatLimit,
                 currentPeriodStartedAt: startedAt,
                 currentPeriodEndsAt: freeAccessEndsAt,
-                monthlyPriceCents: 100,
+                monthlyPriceCents: PRODUCER_PLAN_PRICES[ProducerPlan.MONTHLY],
                 currency: 'ARS',
                 lastPaymentStatus: 'free_waitlist',
                 lastPaymentAt: startedAt,
@@ -995,6 +1031,17 @@ export class IdentityService {
 
   private normalizeEmail(email: string): string {
     return email.trim().toLowerCase();
+  }
+
+  private isPrismaErrorCode(error: unknown, code: string): boolean {
+    return error instanceof Prisma.PrismaClientKnownRequestError && error.code === code;
+  }
+
+  private prismaUniqueConstraintFields(error: unknown): string[] {
+    if (!this.isPrismaErrorCode(error, 'P2002')) return [];
+    const target = (error as Prisma.PrismaClientKnownRequestError).meta?.target;
+    if (Array.isArray(target)) return target.map(String);
+    return typeof target === 'string' ? [target] : [];
   }
 
   private normalizeMusicPreferences(preferences: string[]) {
