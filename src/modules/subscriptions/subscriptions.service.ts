@@ -391,6 +391,7 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
     beatLimit: number,
     actorId: string,
   ) {
+    const ticketPlan = accessDurationMonths === 6 ? ProducerPlan.PRO : plan;
     const createdCodes: string[] = [];
 
     await this.prisma.$transaction(async (transaction) => {
@@ -408,7 +409,7 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
         const code = randomInt(SUBSCRIPTION_TICKET_MIN, SUBSCRIPTION_TICKET_MAX).toString();
         try {
           await transaction.producerSubscriptionTicket.create({
-            data: { code, plan, accessDurationMonths, beatLimit },
+            data: { code, plan: ticketPlan, accessDurationMonths, beatLimit },
           });
           createdCodes.push(code);
         } catch (error) {
@@ -425,7 +426,12 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
         userId: actorId,
         action: 'SUBSCRIPTION_CODES_CREATED',
         entityType: 'SUBSCRIPTION_TICKET',
-        metadata: { quantity: createdCodes.length, plan, accessDurationMonths, beatLimit },
+        metadata: {
+          quantity: createdCodes.length,
+          plan: ticketPlan,
+          accessDurationMonths,
+          beatLimit,
+        },
       },
     });
 
@@ -744,7 +750,7 @@ export class SubscriptionsService implements OnModuleInit, OnModuleDestroy {
         if (ticket.plan !== dto.plan) {
           throw new BadRequestException('SUBSCRIPTION_TICKET_PLAN_MISMATCH');
         }
-        if (ticket.plan === ProducerPlan.MONTHLY && ticket.accessDurationMonths === 6) {
+        if (ticket.accessDurationMonths === 6) {
           const producerCount = await transaction.user.count({
             where: { role: UserRole.PRODUCER },
           });

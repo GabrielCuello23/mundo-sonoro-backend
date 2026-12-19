@@ -1,4 +1,4 @@
-FROM node:22.20.0-alpine AS dependencies
+FROM node:22.22.3-alpine AS dependencies
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci
@@ -9,7 +9,7 @@ COPY prisma ./prisma
 COPY src ./src
 RUN npm run db:generate && npm run build
 
-FROM node:22.20.0-alpine AS production
+FROM node:22.22.3-alpine AS production
 RUN apk add --no-cache ffmpeg
 ENV NODE_ENV=production
 WORKDIR /app

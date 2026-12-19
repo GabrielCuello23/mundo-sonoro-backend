@@ -14,8 +14,15 @@ function makeService() {
     offerMessage: { create: jest.fn() },
   };
   const notifications = { create: jest.fn().mockResolvedValue({ id: 'notification-1' }) };
+  const config = { get: jest.fn().mockReturnValue('true') };
   return {
-    service: new OffersService(prisma as never, {} as never, notifications as never),
+    service: new OffersService(
+      prisma as never,
+      {} as never,
+      notifications as never,
+      undefined,
+      config as never,
+    ),
     prisma,
     notifications,
   };

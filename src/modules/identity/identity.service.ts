@@ -155,7 +155,7 @@ export class IdentityService {
           throw new BadRequestException('El código no existe o no es válido.');
         }
         if (ticket?.usedAt) throw new BadRequestException('Este código ya fue utilizado.');
-        if (ticket?.plan === ProducerPlan.MONTHLY && ticket.accessDurationMonths === 6) {
+        if (ticket?.accessDurationMonths === 6) {
           const producerCount = await transaction.user.count({
             where: { role: UserRole.PRODUCER },
           });

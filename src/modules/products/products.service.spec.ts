@@ -15,6 +15,7 @@ describe('ProductsService digital products', () => {
   };
   const files = {};
   const identity = {};
+  const config = { get: jest.fn().mockReturnValue('true') };
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -34,7 +35,12 @@ describe('ProductsService digital products', () => {
       contract: { id: 'contract', createdAt: new Date(), acceptedAt: null },
     };
     prisma.digitalProductPurchase.findUnique.mockResolvedValue(purchase);
-    const service = new ProductsService(prisma as never, files as never, identity as never);
+    const service = new ProductsService(
+      prisma as never,
+      files as never,
+      identity as never,
+      config as never,
+    );
     await expect(
       service.getDigitalPurchaseDownloads('kit', undefined, token),
     ).resolves.toMatchObject({ id: 'kit' });
@@ -50,7 +56,12 @@ describe('ProductsService digital products', () => {
   });
 
   it('rejects creating a product directly as published before persisting it', async () => {
-    const service = new ProductsService(prisma as never, files as never, identity as never);
+    const service = new ProductsService(
+      prisma as never,
+      files as never,
+      identity as never,
+      config as never,
+    );
 
     await expect(
       service.createDigitalProduct('owner-1', { status: DigitalProductStatus.PUBLISHED } as never),
@@ -64,7 +75,12 @@ describe('ProductsService digital products', () => {
       status: DigitalProductStatus.DRAFT,
     });
     prisma.digitalProductFile.count.mockResolvedValue(0);
-    const service = new ProductsService(prisma as never, files as never, identity as never);
+    const service = new ProductsService(
+      prisma as never,
+      files as never,
+      identity as never,
+      config as never,
+    );
 
     await expect(
       service.updateDigitalProduct('owner-1', 'product-1', {
