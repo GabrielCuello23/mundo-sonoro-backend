@@ -4,12 +4,14 @@
 
 | Componente | Commit | Producción | Staging |
 | --- | --- | --- | --- |
-| Frontend | `26c72f1` | Sí | Sí |
-| Backoffice | `f3248cc` | Sí | Sí |
-| Backend de aplicación | `8fad4be` | Sí | Sí |
+| Frontend | `751281b` | Sí | Sí |
+| Backoffice | `649a29a` | Sí | Sí |
+| Backend de aplicación | `9091d4c` | Sí | Sí |
 | Monitor externo | `d716856` | Workflow publicado en GitHub | No aplica |
 
-Las migraciones `20261218120000`, `20261219100000`, `20261219110000` y `20261219120000` se aplicaron en ambos entornos. `READY_PROD=false` permanece establecido en producción y se corrigió en staging para dejar pagos fuera de la demo. Los contenedores web anteriores se conservaron temporalmente para rollback.
+Las migraciones `20261218120000`, `20261219100000`, `20261219110000`, `20261219120000` y `20261219130000_add_user_country_code` se aplicaron en ambos entornos. La última agrega el país de registro a `users`; se comprobó en staging y producción. La primera ejecución en staging apuntó por error al nombre lógico `User`, falló sin modificar tablas y se marcó como revertida; la migración corregida usa el nombre físico `users` y se aplicó correctamente. `READY_PROD=false` permanece establecido en producción y staging para dejar pagos fuera de la demo. Producción sirve el backoffice en `admin.mundosonoro.com`; staging lo sirve bajo `/admin` en su host.
+
+El registro ahora solicita un país y permite una sugerencia de región basada en headers del proveedor de red o el idioma/región del navegador; el usuario puede cambiarla. El superadmin ve estadísticas agregadas por país. La política de privacidad explica este dato y su uso en los seis idiomas.
 
 ## Salud tras el despliegue
 
@@ -21,7 +23,7 @@ El registro ahora reintenta conflictos serializables/transitorios de Prisma y co
 
 ## Datos de ensayo y recuperación
 
-Antes de borrar datos se generó el respaldo cifrado `mundo-sonoro-20261219T194412Z.dump.enc`; su manifiesto cubre 1.748 archivos listos y se verificó la subida a R2. Después de la limpieza se creó `mundo-sonoro-20261219T201534Z.dump.enc` con cero archivos de aplicación.
+Antes de borrar datos se generó el respaldo cifrado `mundo-sonoro-20261219T194412Z.dump.enc`; su manifiesto cubre 1.748 archivos listos y se verificó la subida a R2. Después de la limpieza se creó `mundo-sonoro-20261219T201534Z.dump.enc` con cero archivos de aplicación. Tras añadir la nueva columna y desplegar el release final se creó otro backup verificado: `mundo-sonoro-20261219T212517Z.dump.enc`, también con cero archivos de aplicación.
 
 Se dejaron en producción únicamente la cuenta `estudioaws9@gmail.com` con rol `SUPERADMIN`, sus identidades de acceso, configuración global de lanzamiento/suscripción e historial de migraciones. Usuarios, beats, kits, tickets, sesiones, reportes, logs operativos y otros registros de ensayo quedaron vacíos. Se eliminaron 3.292 objetos fuera de `operations-backups/`, y se conservaron 1.778 objetos de respaldo. Redis se vació para quitar sesiones, colas y caché obsoletas; sus claves de salud y limitación de tasa se regeneraron con el tráfico posterior.
 
@@ -33,7 +35,7 @@ La primera prueba pública k6 de 100 VUs, solo lectura, cerró sin interrupcione
 
 La repetición alcanzó 100 VUs, duró 8m04s y terminó automáticamente con los thresholds aprobados: 10.455 solicitudes/checks, 100% de checks correctos, 0% de solicitudes fallidas, p95 de 535,8 ms y máximo de 1,38 s. El monitoreo del servidor tomó 33 muestras durante ~10m30s: load average máximo 1,35, memoria disponible mínima 2.710 MiB, CPU máxima de API 21,65% y PostgreSQL 11,94%.
 
-Esta prueba no representa las sesiones autenticadas de productores, compradores o administración, ni altas concurrentes, subidas de archivos o flujos de pago. El informe anterior de productores ya registrados sigue siendo inconcluso (`thresholds:false` y ejecuciones interrumpidas) y no debe atribuirse a estos commits.
+Esta prueba no representa las sesiones autenticadas de productores, compradores o administración, ni altas concurrentes, subidas de archivos o flujos de pago. El informe anterior de productores ya registrados sigue siendo inconcluso (`thresholds:false` y ejecuciones interrumpidas) y no debe atribuirse a estos commits. Para la demo cerrada, dejar cuentas precreadas evita depender de altas simultáneas; el flujo concurrente aún necesita prueba.
 
 ## Monitor externo
 
